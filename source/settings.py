@@ -9,8 +9,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,11 @@ class AppSettings:
     # Application-wide text size in points; 0 means "system default".
     # Accessibility knob — the workshop PC is read at arm's length.
     ui_font_size: int = 0
+    # CK OPS client (Phase E). Dormant unless enabled by hand in
+    # settings.json. The key is never shown in repr() and never logged.
+    ckops_enabled: bool = False
+    ckops_url: str = ""
+    ckops_api_key: str = field(default="", repr=False)
 
 
 def _clamp_delay(value: Any) -> float:
@@ -91,9 +97,39 @@ def _coerce_material_priority(value: Any) -> tuple[str, ...]:
     return AppSettings().material_priority
 
 
+def _valid_ckops_url(url: str) -> bool:
+    """True for an absolute http(s) URL with a host."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def _ckops_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """Read and check the CK OPS fields. Never logs the URL or the key.
+
+    A bad URL or an empty key turns the client off with a WARNING; the
+    URL and key are kept so the user can fix the file.
+    """
+    raw_url = data.get("ckops_url", "")
+    raw_key = data.get("ckops_api_key", "")
+    url = raw_url.strip().rstrip("/") if isinstance(raw_url, str) else ""
+    key = raw_key.strip() if isinstance(raw_key, str) else ""
+    enabled = data.get("ckops_enabled", False) is True
+    if enabled and not _valid_ckops_url(url):
+        logger.warning("CK OPS disabled: ckops_url is missing or not valid")
+        enabled = False
+    if enabled and not key:
+        logger.warning("CK OPS disabled: ckops_api_key is empty")
+        enabled = False
+    return {"ckops_enabled": enabled, "ckops_url": url, "ckops_api_key": key}
+
+
 def _from_dict(data: dict[str, Any]) -> AppSettings:
     defaults = AppSettings()
     return AppSettings(
+        **_ckops_fields(data),
         reverse_order=bool(data.get("reverse_order", defaults.reverse_order)),
         print_delay_seconds=_clamp_delay(
             data.get("print_delay_seconds", defaults.print_delay_seconds)

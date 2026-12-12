@@ -22,7 +22,9 @@ a = Analysis(
     binaries=[],
     datas=[
         ('job_manager.ui', '.'),
-        ('icon.ico', '.')
+        ('icon.ico', '.'),
+        # CK OPS material map; material_resolver reads <_MEIPASS>/data/.
+        ('data/canonical_materials.json', 'data'),
     ],
     hiddenimports=[
         'PyQt5.QtCore',
@@ -55,6 +57,18 @@ a = Analysis(
         'printer_status_widget',
         'settings_dialog',
         'print_order_dialog',
+        # CK OPS client (Phase E). requests is imported lazily by
+        # ckops_client, so it is listed here too.
+        'nc_materials',
+        'material_resolver',
+        'ckops_events',
+        'ckops_outbox',
+        'ckops_stages',
+        'ckops_client',
+        'ckops_sync_worker',
+        'ckops_bridge',
+        'ckops_status_widget',
+        'requests',
     ],
     hookspath=[],
     hooksconfig={},

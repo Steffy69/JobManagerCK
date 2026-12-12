@@ -1,0 +1,1448 @@
+{
+  "generatedFrom": "09-cadcode-material-vocabulary.md §7",
+  "policy": "most-used code wins; collisions flagged needsReview",
+  "materialCount": 77,
+  "collisionCount": 1,
+  "materials": [
+    {
+      "material": "SHOPMATERIALS AVAILABLE HMRPB 16.5 WHITE CARCASE",
+      "canonicalCode": "WHMR",
+      "supplier": "SHOPMATERIALS AVAILABLE",
+      "substrate": "HMRPB",
+      "thickness": 16.5,
+      "decor": "WHITE CARCASE",
+      "group": "carcass",
+      "totalUses": 1508,
+      "observedCodes": [
+        {
+          "code": "WHMR",
+          "count": 1508
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SOLIDSHEEN MRMDF 16.5 POLAR WHITE",
+      "canonicalCode": "PWS",
+      "supplier": "POLYTEC SOLIDSHEEN",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "POLAR WHITE",
+      "group": "non-carcass",
+      "totalUses": 152,
+      "observedCodes": [
+        {
+          "code": "PWS",
+          "count": 152
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SOLIDMATT MRMDF 16.5 BLACK",
+      "canonicalCode": "BlckMDF",
+      "supplier": "POLYTEC SOLIDMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "BLACK",
+      "group": "non-carcass",
+      "totalUses": 86,
+      "observedCodes": [
+        {
+          "code": "BlckMDF",
+          "count": 76
+        },
+        {
+          "code": "BlackMDF",
+          "count": 10
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC WOODMATT MRMDF 16.5 BOSTON OAK",
+      "canonicalCode": "BostnOakWM",
+      "supplier": "POLYTEC WOODMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "BOSTON OAK",
+      "group": "non-carcass",
+      "totalUses": 67,
+      "observedCodes": [
+        {
+          "code": "BostnOakWM",
+          "count": 32
+        },
+        {
+          "code": "BostnOkWM",
+          "count": 12
+        },
+        {
+          "code": "BostOkWM",
+          "count": 8
+        },
+        {
+          "code": "BostonO",
+          "count": 7
+        },
+        {
+          "code": "BstnOM",
+          "count": 6
+        },
+        {
+          "code": "BstnOkWM",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC TIMBERPRINTMATT MRMDF 16.5 SOFT WALNUT",
+      "canonicalCode": "SoftWal",
+      "supplier": "POLYTEC TIMBERPRINTMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "SOFT WALNUT",
+      "group": "non-carcass",
+      "totalUses": 60,
+      "observedCodes": [
+        {
+          "code": "SoftWal",
+          "count": 21
+        },
+        {
+          "code": "SoftWalM",
+          "count": 17
+        },
+        {
+          "code": "SoftWalnM",
+          "count": 6
+        },
+        {
+          "code": "SoftWalnt",
+          "count": 5
+        },
+        {
+          "code": "SftWalntM",
+          "count": 4
+        },
+        {
+          "code": "SoftWalnut",
+          "count": 4
+        },
+        {
+          "code": "SoftWallM",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "STYLELITE TRUNATUR MRMDF 18.5 CINNAMON TEAK",
+      "canonicalCode": "CinmnTkTN",
+      "supplier": "STYLELITE TRUNATUR",
+      "substrate": "MRMDF",
+      "thickness": 18.5,
+      "decor": "CINNAMON TEAK",
+      "group": "non-carcass",
+      "totalUses": 57,
+      "observedCodes": [
+        {
+          "code": "CinmnTkTN",
+          "count": 20
+        },
+        {
+          "code": "CinmnTeak",
+          "count": 17
+        },
+        {
+          "code": "CnmnTeak",
+          "count": 11
+        },
+        {
+          "code": "CinnamonTeak",
+          "count": 5
+        },
+        {
+          "code": "CinmnTk",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SOLIDMATT MRMDF 16.5 POLAR WHITE",
+      "canonicalCode": "PWM",
+      "supplier": "POLYTEC SOLIDMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "POLAR WHITE",
+      "group": "non-carcass",
+      "totalUses": 32,
+      "observedCodes": [
+        {
+          "code": "PWM",
+          "count": 29
+        },
+        {
+          "code": "PWS",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "STYLELITE TRUMATTE MRMDF 18.5 SHELL",
+      "canonicalCode": "ShellMatt",
+      "supplier": "STYLELITE TRUMATTE",
+      "substrate": "MRMDF",
+      "thickness": 18.5,
+      "decor": "SHELL",
+      "group": "non-carcass",
+      "totalUses": 29,
+      "observedCodes": [
+        {
+          "code": "ShellMatt",
+          "count": 19
+        },
+        {
+          "code": "ShellM",
+          "count": 8
+        },
+        {
+          "code": "Shell",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SOLIDMATT MRMDF 16.5 PRIME OAK",
+      "canonicalCode": "PrimeOM",
+      "supplier": "POLYTEC SOLIDMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "PRIME OAK",
+      "group": "non-carcass",
+      "totalUses": 26,
+      "observedCodes": [
+        {
+          "code": "PrimeOM",
+          "count": 16
+        },
+        {
+          "code": "PrmOakM",
+          "count": 10
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL RUSTIC MRMDF 16.5 PACIFIC MAPLE",
+      "canonicalCode": "PacMpleR",
+      "supplier": "FLEXIPANEL RUSTIC",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "PACIFIC MAPLE",
+      "group": "non-carcass",
+      "totalUses": 22,
+      "observedCodes": [
+        {
+          "code": "PacMpleR",
+          "count": 14
+        },
+        {
+          "code": "PacMapleRustic",
+          "count": 4
+        },
+        {
+          "code": "PacMapleR",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "material": "SHOPMATERIALS AVAILABLE MRMDF 16.5 WHITE CARCASE",
+      "canonicalCode": "WMDF",
+      "supplier": "SHOPMATERIALS AVAILABLE",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "WHITE CARCASE",
+      "group": "carcass",
+      "totalUses": 21,
+      "observedCodes": [
+        {
+          "code": "WMDF",
+          "count": 14
+        },
+        {
+          "code": "MDF",
+          "count": 7
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC WOODMATT MRMDF 16.5 PLANTATION ASH",
+      "canonicalCode": "PlntAsh",
+      "supplier": "POLYTEC WOODMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "PLANTATION ASH",
+      "group": "non-carcass",
+      "totalUses": 14,
+      "observedCodes": [
+        {
+          "code": "PlntAsh",
+          "count": 12
+        },
+        {
+          "code": "PlntatnAshWM",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SOLIDSHEEN MRMDF 16.5 CLASSIC WHITE",
+      "canonicalCode": "CWS",
+      "supplier": "POLYTEC SOLIDSHEEN",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "CLASSIC WHITE",
+      "group": "non-carcass",
+      "totalUses": 14,
+      "observedCodes": [
+        {
+          "code": "CWS",
+          "count": 9
+        },
+        {
+          "code": "ClassicW",
+          "count": 5
+        }
+      ]
+    },
+    {
+      "material": "SHOPMATERIALS AVAILABLE HMRPB 16.5 BLACK CARCASE",
+      "canonicalCode": "BHMR",
+      "supplier": "SHOPMATERIALS AVAILABLE",
+      "substrate": "HMRPB",
+      "thickness": 16.5,
+      "decor": "BLACK CARCASE",
+      "group": "non-carcass",
+      "totalUses": 14,
+      "observedCodes": [
+        {
+          "code": "BHMR",
+          "count": 9
+        },
+        {
+          "code": "BlackHMR",
+          "count": 5
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC TIMBERPRINTMATT MRMDF 16.5 ARTISAN OAK",
+      "canonicalCode": "ArtsnOakM",
+      "supplier": "POLYTEC TIMBERPRINTMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "ARTISAN OAK",
+      "group": "non-carcass",
+      "totalUses": 12,
+      "observedCodes": [
+        {
+          "code": "ArtsnOakM",
+          "count": 9
+        },
+        {
+          "code": "ArtsnOM",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL RUSTIC MRMDF 16.5 BLACK",
+      "canonicalCode": "BLACKUW",
+      "supplier": "FLEXIPANEL RUSTIC",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "BLACK",
+      "group": "non-carcass",
+      "totalUses": 11,
+      "observedCodes": [
+        {
+          "code": "BLACKUW",
+          "count": 11
+        }
+      ],
+      "needsReview": true,
+      "proposedCode": "BLACK_RUSTIC"
+    },
+    {
+      "material": "POLYTEC LEGATO MRMDF 18.5 CRISP WHITE",
+      "canonicalCode": "CrispWLegato",
+      "supplier": "POLYTEC LEGATO",
+      "substrate": "MRMDF",
+      "thickness": 18.5,
+      "decor": "CRISP WHITE",
+      "group": "non-carcass",
+      "totalUses": 11,
+      "observedCodes": [
+        {
+          "code": "CrispWLegato",
+          "count": 11
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL MATT MRMDF 16.5 DESIGNER WHITE",
+      "canonicalCode": "DesignerWM",
+      "supplier": "FLEXIPANEL MATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "DESIGNER WHITE",
+      "group": "non-carcass",
+      "totalUses": 11,
+      "observedCodes": [
+        {
+          "code": "DesignerWM",
+          "count": 6
+        },
+        {
+          "code": "DesWM",
+          "count": 5
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL SHEEN MRMDF 16.5 NEW CLASSIC WHITE",
+      "canonicalCode": "NCWS",
+      "supplier": "FLEXIPANEL SHEEN",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "NEW CLASSIC WHITE",
+      "group": "non-carcass",
+      "totalUses": 11,
+      "observedCodes": [
+        {
+          "code": "NCWS",
+          "count": 6
+        },
+        {
+          "code": "NwClascWS",
+          "count": 5
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SOLIDMATT MRMDF 16.5 TASMANIAN OAK",
+      "canonicalCode": "TasmO",
+      "supplier": "POLYTEC SOLIDMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "TASMANIAN OAK",
+      "group": "non-carcass",
+      "totalUses": 11,
+      "observedCodes": [
+        {
+          "code": "TasmO",
+          "count": 5
+        },
+        {
+          "code": "TasOakM",
+          "count": 4
+        },
+        {
+          "code": "TasOak",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL RUSTIC MRMDF 16.5 NATIVE OAK",
+      "canonicalCode": "NatvOkRustic",
+      "supplier": "FLEXIPANEL RUSTIC",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "NATIVE OAK",
+      "group": "non-carcass",
+      "totalUses": 10,
+      "observedCodes": [
+        {
+          "code": "NatvOkRustic",
+          "count": 7
+        },
+        {
+          "code": "NativeO",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "SHOPMATERIALS SATIN MRMDF 16.5 PAINT GRADE MDF",
+      "canonicalCode": "PaintGrdMDF",
+      "supplier": "SHOPMATERIALS SATIN",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "PAINT GRADE MDF",
+      "group": "non-carcass",
+      "totalUses": 10,
+      "observedCodes": [
+        {
+          "code": "PaintGrdMDF",
+          "count": 6
+        },
+        {
+          "code": "WMDF",
+          "count": 3
+        },
+        {
+          "code": "mdf",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "SHOPMATERIALS SATIN MRMDF 16.5 DOUBLE SIDED WHITE SATIN",
+      "canonicalCode": "DSSatinW",
+      "supplier": "SHOPMATERIALS SATIN",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "DOUBLE SIDED WHITE SATIN",
+      "group": "non-carcass",
+      "totalUses": 9,
+      "observedCodes": [
+        {
+          "code": "DSSatinW",
+          "count": 9
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL SHEEN MRMDF 16.5 DESIGNER WHITE",
+      "canonicalCode": "DesWS",
+      "supplier": "FLEXIPANEL SHEEN",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "DESIGNER WHITE",
+      "group": "non-carcass",
+      "totalUses": 8,
+      "observedCodes": [
+        {
+          "code": "DesWS",
+          "count": 8
+        }
+      ]
+    },
+    {
+      "material": "SHOPMATERIALS SATIN MRMDF 18.5 PAINT GRADE MDF",
+      "canonicalCode": "WMDF",
+      "supplier": "SHOPMATERIALS SATIN",
+      "substrate": "MRMDF",
+      "thickness": 18.5,
+      "decor": "PAINT GRADE MDF",
+      "group": "non-carcass",
+      "totalUses": 8,
+      "observedCodes": [
+        {
+          "code": "WMDF",
+          "count": 8
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL MATT MRMDF 16.5 NATIVE OAK",
+      "canonicalCode": "NativeOM",
+      "supplier": "FLEXIPANEL MATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "NATIVE OAK",
+      "group": "non-carcass",
+      "totalUses": 7,
+      "observedCodes": [
+        {
+          "code": "NativeOM",
+          "count": 7
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL MATT MRMDF 16.5 DRIFTWOOD",
+      "canonicalCode": "TasmOM",
+      "supplier": "FLEXIPANEL MATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "DRIFTWOOD",
+      "group": "non-carcass",
+      "totalUses": 7,
+      "observedCodes": [
+        {
+          "code": "TasmOM",
+          "count": 7
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SOLIDMATT MRMDF 16.5 PARCHMENT",
+      "canonicalCode": "ParchmentM",
+      "supplier": "POLYTEC SOLIDMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "PARCHMENT",
+      "group": "non-carcass",
+      "totalUses": 7,
+      "observedCodes": [
+        {
+          "code": "ParchmentM",
+          "count": 7
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC WOODMATT MRMDF 16.5 FLORENTINE WALNUT",
+      "canonicalCode": "FlorntnWlntWM",
+      "supplier": "POLYTEC WOODMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "FLORENTINE WALNUT",
+      "group": "non-carcass",
+      "totalUses": 7,
+      "observedCodes": [
+        {
+          "code": "FlorntnWlntWM",
+          "count": 7
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC WOODMATT MRMDF 18.5 TASMANIAN OAK",
+      "canonicalCode": "TasOakWM",
+      "supplier": "POLYTEC WOODMATT",
+      "substrate": "MRMDF",
+      "thickness": 18.5,
+      "decor": "TASMANIAN OAK",
+      "group": "non-carcass",
+      "totalUses": 7,
+      "observedCodes": [
+        {
+          "code": "TasOakWM",
+          "count": 7
+        }
+      ]
+    },
+    {
+      "material": "SHOPMATERIALS SATIN HMRPB 16.5 WHITE CARCASE",
+      "canonicalCode": "WhSatin",
+      "supplier": "SHOPMATERIALS SATIN",
+      "substrate": "HMRPB",
+      "thickness": 16.5,
+      "decor": "WHITE CARCASE",
+      "group": "carcass",
+      "totalUses": 7,
+      "observedCodes": [
+        {
+          "code": "WhSatin",
+          "count": 6
+        },
+        {
+          "code": "Sat",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC VENETTE MRMDF 18.5 BLACK",
+      "canonicalCode": "blackMDF18",
+      "supplier": "POLYTEC VENETTE",
+      "substrate": "MRMDF",
+      "thickness": 18.5,
+      "decor": "BLACK",
+      "group": "non-carcass",
+      "totalUses": 7,
+      "observedCodes": [
+        {
+          "code": "VeBlackMDF",
+          "count": 2
+        },
+        {
+          "code": "blackMDF18",
+          "count": 2
+        },
+        {
+          "code": "BlackVenete",
+          "count": 2
+        },
+        {
+          "code": "BlackVen",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "LAMINEX NUANCE MRMDF 16.5 CLASSIC OAK",
+      "canonicalCode": "ClasicOakNu",
+      "supplier": "LAMINEX NUANCE",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "CLASSIC OAK",
+      "group": "non-carcass",
+      "totalUses": 6,
+      "observedCodes": [
+        {
+          "code": "ClasicOakNu",
+          "count": 6
+        }
+      ]
+    },
+    {
+      "material": "LAMINEX NATURAL MRMDF 16.5 SUBLIME TEAK",
+      "canonicalCode": "SublmeTk",
+      "supplier": "LAMINEX NATURAL",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "SUBLIME TEAK",
+      "group": "non-carcass",
+      "totalUses": 6,
+      "observedCodes": [
+        {
+          "code": "SublmeTk",
+          "count": 4
+        },
+        {
+          "code": "SublmTeak16",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "LAMINEX NATURAL MRMDF 16.5 AGED WALNUT",
+      "canonicalCode": "AgedWalnNat",
+      "supplier": "LAMINEX NATURAL",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "AGED WALNUT",
+      "group": "non-carcass",
+      "totalUses": 6,
+      "observedCodes": [
+        {
+          "code": "AgedWalnutNat",
+          "count": 3
+        },
+        {
+          "code": "AgedWalnNat",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "NIKPOL PERFECTSENSEGLOSS MDF 18 ALPINE WHITE",
+      "canonicalCode": "PSGalpineW",
+      "supplier": "NIKPOL PERFECTSENSEGLOSS",
+      "substrate": "MDF",
+      "thickness": 18,
+      "decor": "ALPINE WHITE",
+      "group": "non-carcass",
+      "totalUses": 5,
+      "observedCodes": [
+        {
+          "code": "PSGalpineW",
+          "count": 5
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL URBANWOOD MRMDF 16.5 BLACK",
+      "canonicalCode": "BLACKUW",
+      "supplier": "FLEXIPANEL URBANWOOD",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "BLACK",
+      "group": "non-carcass",
+      "totalUses": 5,
+      "observedCodes": [
+        {
+          "code": "BLACKUW",
+          "count": 5
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SMOOTH MRMDF 16.5 OASIS",
+      "canonicalCode": "OasisS",
+      "supplier": "POLYTEC SMOOTH",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "OASIS",
+      "group": "non-carcass",
+      "totalUses": 5,
+      "observedCodes": [
+        {
+          "code": "OasisS",
+          "count": 5
+        }
+      ]
+    },
+    {
+      "material": "COLOURPYNE NATURALE MRMDF 16.5 BLACK",
+      "canonicalCode": "BlckNat",
+      "supplier": "COLOURPYNE NATURALE",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "BLACK",
+      "group": "non-carcass",
+      "totalUses": 5,
+      "observedCodes": [
+        {
+          "code": "BlckNat",
+          "count": 5
+        }
+      ]
+    },
+    {
+      "material": "LAMINEX NUANCE MRMDF 16.5 SMOKY SAPELLE",
+      "canonicalCode": "SSAPELEN",
+      "supplier": "LAMINEX NUANCE",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "SMOKY SAPELLE",
+      "group": "non-carcass",
+      "totalUses": 5,
+      "observedCodes": [
+        {
+          "code": "SSAPELEN",
+          "count": 4
+        },
+        {
+          "code": "SmkSap",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL MATT MRMDF 16.5 CLASSIC WHITE",
+      "canonicalCode": "ClassicWS",
+      "supplier": "FLEXIPANEL MATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "CLASSIC WHITE",
+      "group": "non-carcass",
+      "totalUses": 5,
+      "observedCodes": [
+        {
+          "code": "ClassicWS",
+          "count": 3
+        },
+        {
+          "code": "ClassicWM",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL MATT MRMDF 16.5 WHISPER",
+      "canonicalCode": "whisperM",
+      "supplier": "FLEXIPANEL MATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "WHISPER",
+      "group": "non-carcass",
+      "totalUses": 5,
+      "observedCodes": [
+        {
+          "code": "whisperM",
+          "count": 3
+        },
+        {
+          "code": "Wisper",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SOLIDSHEEN MRMDF 16.5 STRATA GREY",
+      "canonicalCode": "StrataG",
+      "supplier": "POLYTEC SOLIDSHEEN",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "STRATA GREY",
+      "group": "non-carcass",
+      "totalUses": 5,
+      "observedCodes": [
+        {
+          "code": "StrataG",
+          "count": 3
+        },
+        {
+          "code": "StrataGryS",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "FORMICA PEARL MRMDF 16.5 DEEP ANTHRACITE",
+      "canonicalCode": "DpAnthrP",
+      "supplier": "FORMICA PEARL",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "DEEP ANTHRACITE",
+      "group": "non-carcass",
+      "totalUses": 4,
+      "observedCodes": [
+        {
+          "code": "DpAnthrP",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "material": "LAMINEX CHALK MRMDF 18.5 SUBLIME TEAK",
+      "canonicalCode": "SubTeakChalk",
+      "supplier": "LAMINEX CHALK",
+      "substrate": "MRMDF",
+      "thickness": 18.5,
+      "decor": "SUBLIME TEAK",
+      "group": "non-carcass",
+      "totalUses": 4,
+      "observedCodes": [
+        {
+          "code": "SubTeakChalk",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC TIMBERPRINTMATT MRMDF 16.5 TUROSS OAK",
+      "canonicalCode": "TurossOM",
+      "supplier": "POLYTEC TIMBERPRINTMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "TUROSS OAK",
+      "group": "non-carcass",
+      "totalUses": 4,
+      "observedCodes": [
+        {
+          "code": "TurossOM",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "material": "LAMINEX PUREGRAIN MRMDF 16.5 OYSTER GREY",
+      "canonicalCode": "OystGrPG",
+      "supplier": "LAMINEX PUREGRAIN",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "OYSTER GREY",
+      "group": "non-carcass",
+      "totalUses": 4,
+      "observedCodes": [
+        {
+          "code": "OystGrPG",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC TIMBERPRINTSHEEN MRMDF 16.5 CAVIA LINI",
+      "canonicalCode": "CaviaLiniS",
+      "supplier": "POLYTEC TIMBERPRINTSHEEN",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "CAVIA LINI",
+      "group": "non-carcass",
+      "totalUses": 4,
+      "observedCodes": [
+        {
+          "code": "CaviaLiniS",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC TIMBERPRINTMATT MRMDF 16.5 BELGIAN OAK",
+      "canonicalCode": "BelgnOkM",
+      "supplier": "POLYTEC TIMBERPRINTMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "BELGIAN OAK",
+      "group": "non-carcass",
+      "totalUses": 4,
+      "observedCodes": [
+        {
+          "code": "BelgnOkM",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC TIMBERPRINTMATT MRMDF 16.5 NATURAL OAK",
+      "canonicalCode": "NatrlO",
+      "supplier": "POLYTEC TIMBERPRINTMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "NATURAL OAK",
+      "group": "non-carcass",
+      "totalUses": 4,
+      "observedCodes": [
+        {
+          "code": "NatrlO",
+          "count": 3
+        },
+        {
+          "code": "NatrlOM",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SOLIDMATT MRMDF 16.5 AMARO",
+      "canonicalCode": "amaro",
+      "supplier": "POLYTEC SOLIDMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "AMARO",
+      "group": "non-carcass",
+      "totalUses": 4,
+      "observedCodes": [
+        {
+          "code": "amaro",
+          "count": 3
+        },
+        {
+          "code": "AmaroM",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "COLOURPYNE GLOSS MRMDF 16.5 ALPINE WHITE",
+      "canonicalCode": "AlpineWG",
+      "supplier": "COLOURPYNE GLOSS",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "ALPINE WHITE",
+      "group": "non-carcass",
+      "totalUses": 3,
+      "observedCodes": [
+        {
+          "code": "AlpineWG",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL MATT MRMDF 16.5 OYSTER GREY",
+      "canonicalCode": "OystGreyM",
+      "supplier": "FLEXIPANEL MATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "OYSTER GREY",
+      "group": "non-carcass",
+      "totalUses": 3,
+      "observedCodes": [
+        {
+          "code": "OystGreyM",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC TIMBERPRINTMATT MRMDF 16.5 SHANNON OAK",
+      "canonicalCode": "shanOakMDF",
+      "supplier": "POLYTEC TIMBERPRINTMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "SHANNON OAK",
+      "group": "non-carcass",
+      "totalUses": 3,
+      "observedCodes": [
+        {
+          "code": "shanOakMDF",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "FORMICA VELVET MRMDF 16.5 ASH WOODLINE",
+      "canonicalCode": "AshWoodlneVelv",
+      "supplier": "FORMICA VELVET",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "ASH WOODLINE",
+      "group": "non-carcass",
+      "totalUses": 3,
+      "observedCodes": [
+        {
+          "code": "AshWoodlneVelv",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SOLIDSHEEN MRMDF 16.5 ALABASTER",
+      "canonicalCode": "AlabasterS",
+      "supplier": "POLYTEC SOLIDSHEEN",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "ALABASTER",
+      "group": "non-carcass",
+      "totalUses": 3,
+      "observedCodes": [
+        {
+          "code": "AlabasterS",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC TIMBERPRINTMATT MRMDF 16.5 WHITE WOOD",
+      "canonicalCode": "WhWoodM",
+      "supplier": "POLYTEC TIMBERPRINTMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "WHITE WOOD",
+      "group": "non-carcass",
+      "totalUses": 3,
+      "observedCodes": [
+        {
+          "code": "WhWoodM",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL MATT MRMDF 16.5 SEA FOAM",
+      "canonicalCode": "SeaFoamM",
+      "supplier": "FLEXIPANEL MATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "SEA FOAM",
+      "group": "non-carcass",
+      "totalUses": 3,
+      "observedCodes": [
+        {
+          "code": "SeaFoamM",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL URBANWOOD MRMDF 16.5 NATIVE OAK",
+      "canonicalCode": "NativeOUW",
+      "supplier": "FLEXIPANEL URBANWOOD",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "NATIVE OAK",
+      "group": "non-carcass",
+      "totalUses": 3,
+      "observedCodes": [
+        {
+          "code": "NativeOUW",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC RAVINE MRMDF 18.5 SEPIA OAK",
+      "canonicalCode": "SepiaOakR",
+      "supplier": "POLYTEC RAVINE",
+      "substrate": "MRMDF",
+      "thickness": 18.5,
+      "decor": "SEPIA OAK",
+      "group": "non-carcass",
+      "totalUses": 3,
+      "observedCodes": [
+        {
+          "code": "SepiaOakR",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SMOOTH MRMDF 16.5 GOSSAMER WHITE",
+      "canonicalCode": "GossamWS",
+      "supplier": "POLYTEC SMOOTH",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "GOSSAMER WHITE",
+      "group": "non-carcass",
+      "totalUses": 3,
+      "observedCodes": [
+        {
+          "code": "GossamWS",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC WOODMATT MRMDF 16.5 PRIME OAK",
+      "canonicalCode": "PrmeOakWM",
+      "supplier": "POLYTEC WOODMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "PRIME OAK",
+      "group": "non-carcass",
+      "totalUses": 3,
+      "observedCodes": [
+        {
+          "code": "PrmeOakWM",
+          "count": 2
+        },
+        {
+          "code": "PrimO",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC TIMBERPRINTMATT HMRPB 16.5 NATURAL OAK",
+      "canonicalCode": "NaturalOM",
+      "supplier": "POLYTEC TIMBERPRINTMATT",
+      "substrate": "HMRPB",
+      "thickness": 16.5,
+      "decor": "NATURAL OAK",
+      "group": "non-carcass",
+      "totalUses": 3,
+      "observedCodes": [
+        {
+          "code": "NaturalOM",
+          "count": 2
+        },
+        {
+          "code": "NatrlO",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "FLEXIPANEL MATT MRMDF 16.5 BLACK",
+      "canonicalCode": "BlackMatt",
+      "supplier": "FLEXIPANEL MATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "BLACK",
+      "group": "non-carcass",
+      "totalUses": 2,
+      "observedCodes": [
+        {
+          "code": "BlackMatt",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC TIMBERPRINTMATT MRMDF 16.5 EUROPEAN WALNUT",
+      "canonicalCode": "EuroWalnutM",
+      "supplier": "POLYTEC TIMBERPRINTMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "EUROPEAN WALNUT",
+      "group": "non-carcass",
+      "totalUses": 2,
+      "observedCodes": [
+        {
+          "code": "EuroWalnutM",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SMOOTH MRMDF 16.5 TOPIARY",
+      "canonicalCode": "TopiaryS",
+      "supplier": "POLYTEC SMOOTH",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "TOPIARY",
+      "group": "non-carcass",
+      "totalUses": 2,
+      "observedCodes": [
+        {
+          "code": "TopiaryS",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC LEGATO MRMDF 18.5 BONE WHITE",
+      "canonicalCode": "BoneWhLegato",
+      "supplier": "POLYTEC LEGATO",
+      "substrate": "MRMDF",
+      "thickness": 18.5,
+      "decor": "BONE WHITE",
+      "group": "non-carcass",
+      "totalUses": 2,
+      "observedCodes": [
+        {
+          "code": "BoneWhLegato",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC WOODMATT MRMDF 16.5 CASENTINO BEECH",
+      "canonicalCode": "casentino",
+      "supplier": "POLYTEC WOODMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "CASENTINO BEECH",
+      "group": "non-carcass",
+      "totalUses": 2,
+      "observedCodes": [
+        {
+          "code": "casentino",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC TIMBERPRINTMATT HMRPB 18.5 SHANNON OAK",
+      "canonicalCode": "shanOakHMR",
+      "supplier": "POLYTEC TIMBERPRINTMATT",
+      "substrate": "HMRPB",
+      "thickness": 18.5,
+      "decor": "SHANNON OAK",
+      "group": "non-carcass",
+      "totalUses": 2,
+      "observedCodes": [
+        {
+          "code": "shanOakHMR",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC TIMBERPRINTMATT MRMDF 16.5 JAMAICAN WALNUT",
+      "canonicalCode": "JamWaln",
+      "supplier": "POLYTEC TIMBERPRINTMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "JAMAICAN WALNUT",
+      "group": "non-carcass",
+      "totalUses": 2,
+      "observedCodes": [
+        {
+          "code": "JamWaln",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "LAMINEX NUANCE MRMDF 18.5 BLACK",
+      "canonicalCode": "BlackNuance",
+      "supplier": "LAMINEX NUANCE",
+      "substrate": "MRMDF",
+      "thickness": 18.5,
+      "decor": "BLACK",
+      "group": "non-carcass",
+      "totalUses": 2,
+      "observedCodes": [
+        {
+          "code": "BlackNuance",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "material": "LAMINEX NATURAL MRMDF 18.5 SUBLIME TEAK",
+      "canonicalCode": "SublmTeak18",
+      "supplier": "LAMINEX NATURAL",
+      "substrate": "MRMDF",
+      "thickness": 18.5,
+      "decor": "SUBLIME TEAK",
+      "group": "non-carcass",
+      "totalUses": 1,
+      "observedCodes": [
+        {
+          "code": "SublmTeak18",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SOLIDMATT HMRPB 18.5 BLOSSOM WHITE",
+      "canonicalCode": "BlosmW",
+      "supplier": "POLYTEC SOLIDMATT",
+      "substrate": "HMRPB",
+      "thickness": 18.5,
+      "decor": "BLOSSOM WHITE",
+      "group": "carcass",
+      "totalUses": 1,
+      "observedCodes": [
+        {
+          "code": "BlosmW",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC WOODMATT MRMDF 16.5 TASMANIAN OAK",
+      "canonicalCode": "TasOak",
+      "supplier": "POLYTEC WOODMATT",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "TASMANIAN OAK",
+      "group": "non-carcass",
+      "totalUses": 1,
+      "observedCodes": [
+        {
+          "code": "TasOak",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "POLYTEC SOLIDASHGRAIN MRMDF 16.5 CLASSIC WHITE",
+      "canonicalCode": "ClassWhAG",
+      "supplier": "POLYTEC SOLIDASHGRAIN",
+      "substrate": "MRMDF",
+      "thickness": 16.5,
+      "decor": "CLASSIC WHITE",
+      "group": "non-carcass",
+      "totalUses": 1,
+      "observedCodes": [
+        {
+          "code": "ClassWhAG",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "SHOPMATERIALS STIPPLE HMRPB 16.5 WHITE CARCASE",
+      "canonicalCode": "Stipple",
+      "supplier": "SHOPMATERIALS STIPPLE",
+      "substrate": "HMRPB",
+      "thickness": 16.5,
+      "decor": "WHITE CARCASE",
+      "group": "carcass",
+      "totalUses": 1,
+      "observedCodes": [
+        {
+          "code": "Stipple",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "material": "LAMINEX NATURAL MRMDF 18.5 LAVA GREY",
+      "canonicalCode": "Lavagrey",
+      "supplier": "LAMINEX NATURAL",
+      "substrate": "MRMDF",
+      "thickness": 18.5,
+      "decor": "LAVA GREY",
+      "group": "non-carcass",
+      "totalUses": 1,
+      "observedCodes": [
+        {
+          "code": "Lavagrey",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "collisions": [
+    {
+      "code": "BLACKUW",
+      "keeps": {
+        "material": "FLEXIPANEL URBANWOOD MRMDF 16.5 BLACK",
+        "code": "BLACKUW"
+      },
+      "conflict": {
+        "material": "FLEXIPANEL RUSTIC MRMDF 16.5 BLACK",
+        "wasCode": "BLACKUW",
+        "proposedCode": "BLACK_RUSTIC"
+      }
+    }
+  ]
+}

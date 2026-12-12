@@ -160,3 +160,110 @@ def test_font_size_roundtrip(tmp_path):
     path = tmp_path / "settings.json"
     save_settings(update_settings(AppSettings(), ui_font_size=14), str(path))
     assert load_settings(str(path)).ui_font_size == 14
+
+
+# -- CK OPS client settings (Phase E) ----------------------------------------
+
+_CKOPS_KEY = "sk-test-secret-abcdef"
+
+
+def _write(path, data):
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_ckops_defaults_are_off():
+    defaults = AppSettings()
+    assert defaults.ckops_enabled is False
+    assert defaults.ckops_url == ""
+    assert defaults.ckops_api_key == ""
+
+
+def test_ckops_old_settings_file_loads_disabled(tmp_path):
+    path = tmp_path / "settings.json"
+    _write(path, {"reverse_order": False, "zebra_printer_name": "ZD420"})
+    loaded = load_settings(path=str(path))
+    assert loaded.ckops_enabled is False
+    assert loaded.ckops_url == ""
+    assert loaded.ckops_api_key == ""
+    assert loaded.zebra_printer_name == "ZD420"
+
+
+def test_ckops_valid_config_enabled_and_url_trailing_slash_stripped(tmp_path):
+    path = tmp_path / "settings.json"
+    _write(path, {
+        "ckops_enabled": True,
+        "ckops_url": "https://ckops.example.test/",
+        "ckops_api_key": _CKOPS_KEY,
+    })
+    loaded = load_settings(path=str(path))
+    assert loaded.ckops_enabled is True
+    assert loaded.ckops_url == "https://ckops.example.test"
+    assert loaded.ckops_api_key == _CKOPS_KEY
+
+
+@pytest.mark.parametrize(
+    "url", ["", "ckops.example.test", "ftp://ckops.example.test", "https://", 42]
+)
+def test_ckops_bad_url_disables_with_warning(tmp_path, caplog, url):
+    path = tmp_path / "settings.json"
+    _write(path, {
+        "ckops_enabled": True, "ckops_url": url, "ckops_api_key": _CKOPS_KEY,
+    })
+    with caplog.at_level("WARNING"):
+        loaded = load_settings(path=str(path))
+    assert loaded.ckops_enabled is False
+    assert "CK OPS disabled" in caplog.text
+    assert _CKOPS_KEY not in caplog.text
+
+
+@pytest.mark.parametrize("key", ["", "   ", None, 123])
+def test_ckops_empty_key_disables_with_warning(tmp_path, caplog, key):
+    path = tmp_path / "settings.json"
+    _write(path, {
+        "ckops_enabled": True,
+        "ckops_url": "https://ckops.example.test",
+        "ckops_api_key": key,
+    })
+    with caplog.at_level("WARNING"):
+        loaded = load_settings(path=str(path))
+    assert loaded.ckops_enabled is False
+    assert "ckops_api_key" in caplog.text
+    assert "https://ckops.example.test" not in caplog.text
+
+
+def test_ckops_enabled_must_be_true_boolean(tmp_path):
+    path = tmp_path / "settings.json"
+    _write(path, {
+        "ckops_enabled": "yes",
+        "ckops_url": "https://ckops.example.test",
+        "ckops_api_key": _CKOPS_KEY,
+    })
+    assert load_settings(path=str(path)).ckops_enabled is False
+
+
+def test_ckops_key_not_in_repr():
+    s = AppSettings(ckops_api_key=_CKOPS_KEY)
+    assert _CKOPS_KEY not in repr(s)
+    assert "ckops_api_key" not in repr(s)
+
+
+def test_ckops_roundtrip_keeps_key(tmp_path):
+    path = str(tmp_path / "settings.json")
+    original = AppSettings(
+        ckops_enabled=True,
+        ckops_url="https://ckops.example.test",
+        ckops_api_key=_CKOPS_KEY,
+    )
+    save_settings(original, path=path)
+    assert load_settings(path=path) == original
+
+
+def test_ckops_settings_dialog_update_keeps_ckops_fields():
+    original = AppSettings(
+        ckops_enabled=True,
+        ckops_url="https://ckops.example.test",
+        ckops_api_key=_CKOPS_KEY,
+    )
+    updated = update_settings(original, reverse_order=False)
+    assert updated.ckops_enabled is True
+    assert updated.ckops_api_key == _CKOPS_KEY

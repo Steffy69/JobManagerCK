@@ -1,0 +1,195 @@
+"""Tests for source/ckops_events.py."""
+
+from __future__ import annotations
+
+import pytest
+
+from ckops_events import (
+    EVENT_KEYS,
+    STAGES,
+    build_event,
+    compute_jmck_ref,
+    default_event_id,
+    validate_event,
+)
+
+
+def _material(**overrides):
+    base = {
+        "code": "WHMR16",
+        "description": "White HMR 16mm",
+        "sheets": 3,
+        "thickness_mm": 16,
+        "width_mm": 1830,
+        "length_mm": 3600,
+    }
+    return {**base, **overrides}
+
+
+# -- compute_jmck_ref -------------------------------------------------------
+
+@pytest.mark.parametrize("path, expected", [
+    (r"S:\Jobs\Cabinetry Online\Smith Kitchen-12345",
+     "cabinetry online/smith kitchen-12345"),
+    (r"S:\Jobs\Custom Design\Jones Reno", "custom design/jones reno"),
+    (r"s:\jobs\Custom Design\Jones Reno\\", "custom design/jones reno"),
+    (r"S:/Jobs/Custom Design/Jones Reno", "custom design/jones reno"),
+    (r"S:\Jobs\Printed\Smith Kitchen-12345", "smith kitchen-12345"),
+    (r"S:\Jobs\PRINTED\Sub\Job A", "sub/job a"),
+    (r"S:\Jobs\Custom Design\Printed Job", "custom design/printed job"),
+])
+def test_compute_ref_inside_root(path, expected):
+    assert compute_jmck_ref(path) == expected
+
+
+@pytest.mark.parametrize("path", [
+    r"C:\Users\marinko\Desktop\Dropped Job",
+    r"S:\Jobs",
+    r"S:\Jobs\\",
+    r"S:\Jobs\Printed",
+    r"S:\JobsArchive\Job",
+    r"\\server\share\Jobs\Job",
+    "",
+    "   ",
+    None,
+])
+def test_compute_ref_outside_root_is_none(path):
+    assert compute_jmck_ref(path) is None
+
+
+def test_compute_ref_custom_root():
+    assert compute_jmck_ref(r"D:\Work\A\B", jobs_root=r"D:\Work") == "a/b"
+
+
+def test_compute_ref_ignores_dot_segments():
+    assert compute_jmck_ref(
+        r"S:\Jobs\Custom Design\..\Custom Design\Job"
+    ) == "custom design/job"
+    assert compute_jmck_ref(r"S:\Jobs\..\Other\Job") is None
+
+
+# -- build_event -------------------------------------------------------------
+
+def test_build_event_shape_and_defaults():
+    event = build_event("labels_printed", "custom design/job", "Job")
+    assert set(event) == EVENT_KEYS
+    assert event["stage"] == "labels_printed"
+    assert event["co_job_id"] is None
+    assert event["customer"] is None
+    assert event["materials"] is None
+    assert event["event_id"] == default_event_id(
+        "custom design/job", "labels_printed"
+    )
+    assert event["occurred_at"].endswith("+00:00")
+    assert validate_event(event) == ()
+
+
+def test_default_event_id_is_deterministic_and_distinct():
+    a = default_event_id("x/y", "files_ready")
+    assert a == default_event_id("x/y", "files_ready")
+    assert a != default_event_id("x/y", "files_on_usb")
+    assert a != default_event_id("x/z", "files_ready")
+
+
+def test_build_event_files_ready_with_materials_copies_list():
+    materials = [_material()]
+    event = build_event(
+        "files_ready", "cabinetry online/a-1", "A-1",
+        co_job_id="1", materials=materials,
+        occurred_at="2026-12-12T08:00:00+10:00", event_id="e-1",
+    )
+    assert event["materials"] == materials
+    assert event["materials"] is not materials
+    assert event["materials"][0] is not materials[0]
+    assert event["event_id"] == "e-1"
+    assert event["co_job_id"] == "1"
+
+
+def test_build_event_files_ready_null_materials_ok():
+    event = build_event("files_ready", "a/b", "B", materials=None)
+    assert event["materials"] is None
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"stage": "bogus"},
+    {"jmck_ref": "A/B"},
+    {"jmck_ref": ""},
+    {"job_name": ""},
+    {"occurred_at": "2026-12-12T08:00:00"},
+    {"occurred_at": "yesterday"},
+    {"stage": "labels_printed", "materials": [_material()]},
+])
+def test_build_event_rejects_bad_input(kwargs):
+    args = {"stage": "files_ready", "jmck_ref": "a/b", "job_name": "B"}
+    args.update(kwargs)
+    with pytest.raises(ValueError):
+        build_event(args.pop("stage"), args.pop("jmck_ref"),
+                    args.pop("job_name"), **args)
+
+
+# -- validate_event ----------------------------------------------------------
+
+def _valid_event(**overrides):
+    event = build_event(
+        "files_ready", "a/b", "B", materials=[_material()],
+        occurred_at="2026-12-12T08:00:00Z",
+    )
+    return {**event, **overrides}
+
+
+def test_validate_accepts_z_suffix_and_all_stages():
+    assert validate_event(_valid_event()) == ()
+    for stage in STAGES:
+        event = build_event(stage, "a/b", "B")
+        assert validate_event(event) == ()
+
+
+@pytest.mark.parametrize("event", [
+    None,
+    [],
+    "text",
+])
+def test_validate_non_object(event):
+    assert validate_event(event) == ("event must be an object",)
+
+
+def test_validate_missing_and_extra_keys():
+    event = _valid_event()
+    del event["customer"]
+    event["api_key"] = "secret"
+    errors = validate_event(event)
+    assert any("missing keys" in e for e in errors)
+    assert any("unknown keys" in e for e in errors)
+    assert all("secret" not in e for e in errors)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"event_id": ""},
+    {"event_id": 5},
+    {"jmck_ref": "a\\b"},
+    {"jmck_ref": "/a/b"},
+    {"co_job_id": ""},
+    {"co_job_id": 123},
+    {"customer": 7},
+    {"materials": "x"},
+    {"materials": [_material(sheets=0)]},
+    {"materials": [_material(sheets=True)]},
+    {"materials": [_material(code="")]},
+    {"materials": [_material(description=None)]},
+    {"materials": [_material(width_mm="1830")]},
+    {"materials": [_material(thickness_mm=-1)]},
+    {"materials": [{"code": "X"}]},
+    {"materials": [_material(extra=1)]},
+    {"materials": ["x"]},
+])
+def test_validate_rejects(overrides):
+    assert validate_event(_valid_event(**overrides)) != ()
+
+
+def test_validate_material_null_dimensions_ok():
+    material = _material(thickness_mm=None, width_mm=None, length_mm=None)
+    assert validate_event(_valid_event(materials=[material])) == ()
+
+
+def test_validate_empty_materials_list_ok():
+    assert validate_event(_valid_event(materials=[])) == ()

@@ -1,0 +1,458 @@
+"""Tests for ``source/ckops_sync_worker.CkopsSyncWorker``.
+
+The real ``Outbox`` and ``StageRecord`` run on tmp paths (never the user's
+``~/.jobmanager``). A fake client replaces HTTP. Backoff maths runs with a
+fake clock; thread tests use short real waits and ``qtbot.waitUntil``.
+"""
+
+from __future__ import annotations
+
+import inspect
+import io
+import tokenize
+import threading
+
+import pytest
+
+pytest.importorskip("PyQt5.QtCore")
+pytest.importorskip("pytestqt")
+
+import ckops_client  # noqa: E402
+import ckops_sync_worker  # noqa: E402
+from ckops_client import SendResult  # noqa: E402
+from ckops_events import build_event  # noqa: E402
+from ckops_outbox import Outbox  # noqa: E402
+from ckops_stages import StageRecord  # noqa: E402
+from ckops_sync_worker import CkopsSyncWorker, StageRequest  # noqa: E402
+
+OK = ckops_client.OUTCOME_OK
+TS = "2026-12-12T08:00:00+10:00"
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+
+class FakeClient:
+    """Records batches. ``script`` maps call index -> outcome builder."""
+
+    def __init__(self, responder=None):
+        self.batches = []
+        self._lock = threading.Lock()
+        self._responder = responder or (lambda batch, n: ok_all(batch))
+
+    def send(self, batch):
+        with self._lock:
+            self.batches.append([e["event_id"] for e in batch])
+            n = len(self.batches)
+        return self._responder(batch, n)
+
+    @property
+    def sent_ids(self):
+        with self._lock:
+            return [i for b in self.batches for i in b]
+
+
+def ok_all(batch):
+    return SendResult(
+        outcome=OK,
+        remove_ids=frozenset(e["event_id"] for e in batch),
+        status_code=200,
+    )
+
+
+def make_event(n, stage="labels_printed"):
+    return build_event(stage, f"job/{n:04d}", f"Job {n}", occurred_at=TS,
+                       event_id=f"ev-{n:04d}")
+
+
+@pytest.fixture
+def store(tmp_path):
+    outbox = Outbox(
+        path=str(tmp_path / "outbox.jsonl"),
+        parked_path=str(tmp_path / "parked.jsonl"),
+        corrupt_path=str(tmp_path / "corrupt.jsonl"),
+    )
+    stages = StageRecord(path=str(tmp_path / "stages.json"))
+    return outbox, stages
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def running(qtbot):
+    """Start workers and always shut them down."""
+    started = []
+
+    def start(worker):
+        started.append(worker)
+        worker.start()
+        return worker
+
+    yield start
+    for worker in started:
+        assert worker.shutdown(5000)
+
+
+# ---------------------------------------------------------------------------
+# backoff (fake clock, no thread)
+# ---------------------------------------------------------------------------
+
+
+def test_backoff_doubles_to_cap_and_resets(store):
+    outbox, stages = store
+    clock = FakeClock()
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=clock)
+    batch = [make_event(1)]
+    retry = SendResult(outcome=ckops_client.OUTCOME_RETRY)
+
+    waits = []
+    for _ in range(7):
+        worker._apply(batch, retry)
+        waits.append(worker._next_send_at - clock.now)
+    assert waits == [30, 60, 120, 240, 480, 600, 600]
+
+    worker._apply(batch, SendResult(outcome=OK))
+    assert worker._next_send_at == clock.now
+    worker._apply(batch, retry)
+    assert worker._next_send_at - clock.now == 30
+
+
+def test_auth_error_waits_max_backoff(store):
+    outbox, stages = store
+    clock = FakeClock()
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=clock)
+    states = []
+    worker.stateChanged.connect(states.append)
+
+    worker._apply([make_event(1)], SendResult(outcome=ckops_client.OUTCOME_AUTH_ERROR))
+
+    assert worker._next_send_at - clock.now == 600
+    assert states == ["auth_error"]
+
+
+def test_split_sets_singles_without_backoff(store):
+    outbox, stages = store
+    clock = FakeClock()
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=clock)
+    batch = [make_event(i) for i in range(3)]
+
+    worker._apply(batch, SendResult(outcome=ckops_client.OUTCOME_SPLIT))
+
+    assert worker._singles_left == 3
+    assert worker._next_send_at == clock.now
+
+
+def test_send_due_respects_clock(store):
+    outbox, stages = store
+    clock = FakeClock()
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=clock)
+    worker._apply([make_event(1)], SendResult(outcome=ckops_client.OUTCOME_RETRY))
+    assert not worker._send_due()
+    clock.now += 30
+    assert worker._send_due()
+
+
+# ---------------------------------------------------------------------------
+# thread behaviour
+# ---------------------------------------------------------------------------
+
+
+def test_replay_pending_outbox_on_start(qtbot, store, running):
+    outbox, stages = store
+    for n in range(3):
+        outbox.append(make_event(n))
+    client = FakeClient()
+    worker = CkopsSyncWorker(client, outbox, stages)
+    pending = []
+    worker.pendingChanged.connect(pending.append)
+
+    running(worker)
+
+    qtbot.waitUntil(lambda: outbox.count() == 0, timeout=3000)
+    assert client.sent_ids == ["ev-0000", "ev-0001", "ev-0002"]
+    qtbot.waitUntil(lambda: bool(pending) and pending[-1] == 0, timeout=3000)
+
+
+def test_fifo_batches_of_100(qtbot, store, running):
+    outbox, stages = store
+    for n in range(150):
+        outbox.append(make_event(n))
+    client = FakeClient()
+
+    running(CkopsSyncWorker(client, outbox, stages))
+
+    qtbot.waitUntil(lambda: outbox.count() == 0, timeout=5000)
+    assert [len(b) for b in client.batches] == [100, 50]
+    assert client.sent_ids == [f"ev-{n:04d}" for n in range(150)]
+
+
+def test_submit_wakes_idle_worker(qtbot, store, running):
+    outbox, stages = store
+    client = FakeClient()
+    worker = running(CkopsSyncWorker(client, outbox, stages))
+    qtbot.wait(100)
+    assert client.batches == []
+
+    worker.submit(StageRequest("labels_printed", "jobs/a", "Job A", occurred_at=TS))
+
+    qtbot.waitUntil(lambda: len(client.batches) == 1, timeout=3000)
+    assert stages.has("jobs/a", "labels_printed")
+    assert outbox.count() == 0
+
+
+def test_files_ready_reads_materials_on_worker(qtbot, store, running):
+    outbox, stages = store
+    seen = {}
+    material = {"code": "MEL-WHT-16", "description": "White 16", "sheets": 2,
+                "thickness_mm": 16, "width_mm": 1830, "length_mm": 3600}
+
+    def materials_fn(paths):
+        seen["paths"] = paths
+        seen["thread"] = threading.current_thread()
+        return [material], ["one warning"]
+
+    bodies = []
+
+    def responder(batch, n):
+        bodies.extend(batch)
+        return ok_all(batch)
+
+    worker = running(CkopsSyncWorker(FakeClient(responder), outbox, stages,
+                                     materials_fn=materials_fn))
+    worker.submit(StageRequest("files_ready", "jobs/b", "Job B",
+                               nc_paths=("a.nc", "b.nc")))
+
+    qtbot.waitUntil(lambda: bool(bodies), timeout=3000)
+    assert seen["paths"] == ["a.nc", "b.nc"]
+    assert seen["thread"] is not threading.main_thread()
+    assert bodies[0]["materials"] == [material]
+    assert bodies[0]["stage"] == "files_ready"
+
+
+@pytest.mark.parametrize("mode", ["raises", "invalid", "none"])
+def test_files_ready_bad_materials_sends_null(qtbot, store, running, mode):
+    outbox, stages = store
+
+    def materials_fn(paths):
+        if mode == "raises":
+            raise RuntimeError("parse crash")
+        if mode == "invalid":
+            return [{"code": ""}], []
+        return None, ["all bad"]
+
+    bodies = []
+
+    def responder(batch, n):
+        bodies.extend(batch)
+        return ok_all(batch)
+
+    worker = running(CkopsSyncWorker(FakeClient(responder), outbox, stages,
+                                     materials_fn=materials_fn))
+    worker.submit(StageRequest("files_ready", "jobs/c", "Job C", nc_paths=("x.nc",)))
+
+    qtbot.waitUntil(lambda: bool(bodies), timeout=3000)
+    assert bodies[0]["materials"] is None
+    assert stages.has("jobs/c", "files_ready")
+
+
+def test_already_marked_stage_is_skipped(qtbot, store, running):
+    outbox, stages = store
+    stages.mark("jobs/d", "labels_printed")
+    client = FakeClient()
+    worker = running(CkopsSyncWorker(client, outbox, stages))
+
+    worker.submit(StageRequest("labels_printed", "jobs/d", "Job D"))
+    worker.submit(StageRequest("labels_printed", "", "No ref"))
+    qtbot.wait(200)
+
+    assert client.batches == []
+    assert outbox.count() == 0
+
+
+def test_same_request_twice_sends_once(qtbot, store, running):
+    outbox, stages = store
+    client = FakeClient()
+    worker = running(CkopsSyncWorker(client, outbox, stages))
+
+    worker.submit(StageRequest("files_on_usb", "jobs/e", "Job E"))
+    worker.submit(StageRequest("files_on_usb", "jobs/e", "Job E"))
+
+    qtbot.waitUntil(lambda: bool(client.batches), timeout=3000)
+    qtbot.wait(100)
+    assert len(client.sent_ids) == 1
+
+
+def test_split_then_singles(qtbot, store, running):
+    outbox, stages = store
+    for n in range(3):
+        outbox.append(make_event(n))
+
+    def responder(batch, n):
+        if len(batch) > 1:
+            return SendResult(outcome=ckops_client.OUTCOME_SPLIT, status_code=422)
+        if batch[0]["event_id"] == "ev-0001":
+            return SendResult(outcome=ckops_client.OUTCOME_REJECTED,
+                              parked=(("ev-0001", "HTTP 422"),), status_code=422)
+        return ok_all(batch)
+
+    client = FakeClient(responder)
+    worker = CkopsSyncWorker(client, outbox, stages)
+    parked = []
+    worker.parkedChanged.connect(parked.append)
+    running(worker)
+
+    qtbot.waitUntil(lambda: outbox.count() == 0, timeout=3000)
+    assert [len(b) for b in client.batches] == [3, 1, 1, 1]
+    assert outbox.parked_count() == 1
+    qtbot.waitUntil(lambda: bool(parked) and parked[-1] == 1, timeout=3000)
+
+
+def test_server_rejected_event_is_parked(qtbot, store, running):
+    outbox, stages = store
+    outbox.append(make_event(1))
+    outbox.append(make_event(2))
+
+    def responder(batch, n):
+        return SendResult(outcome=OK, remove_ids=frozenset({"ev-0001"}),
+                          parked=(("ev-0002", "unknown job"),), status_code=200)
+
+    running(CkopsSyncWorker(FakeClient(responder), outbox, stages))
+
+    qtbot.waitUntil(lambda: outbox.count() == 0, timeout=3000)
+    assert outbox.parked_count() == 1
+
+
+def test_retry_keeps_events_and_reports_offline(qtbot, store, running):
+    outbox, stages = store
+    outbox.append(make_event(1))
+    calls = []
+
+    def responder(batch, n):
+        calls.append(n)
+        if n == 1:
+            return SendResult(outcome=ckops_client.OUTCOME_RETRY)
+        return ok_all(batch)
+
+    worker = CkopsSyncWorker(FakeClient(responder), outbox, stages,
+                             base_backoff=0.2, max_backoff=0.4)
+    states = []
+    worker.stateChanged.connect(states.append)
+    running(worker)
+
+    qtbot.waitUntil(lambda: "offline" in states, timeout=3000)
+    assert outbox.count() in (0, 1)
+    qtbot.waitUntil(lambda: outbox.count() == 0, timeout=3000)
+    qtbot.waitUntil(lambda: states[-1] == "ok", timeout=3000)
+    assert len(calls) == 2
+
+
+def test_client_exception_is_retry(qtbot, store, running):
+    outbox, stages = store
+    outbox.append(make_event(1))
+
+    def responder(batch, n):
+        raise RuntimeError("boom")
+
+    worker = CkopsSyncWorker(FakeClient(responder), outbox, stages)
+    states = []
+    worker.stateChanged.connect(states.append)
+    running(worker)
+
+    qtbot.waitUntil(lambda: "offline" in states, timeout=3000)
+    assert outbox.count() == 1
+
+
+def test_outbox_full_does_not_mark_stage(qtbot, store, running, monkeypatch):
+    outbox, stages = store
+    import ckops_outbox
+
+    def full(event):
+        raise ckops_outbox.OutboxFull("full")
+
+    monkeypatch.setattr(outbox, "append", full)
+    client = FakeClient()
+    worker = running(CkopsSyncWorker(client, outbox, stages))
+    worker.submit(StageRequest("labels_printed", "jobs/f", "Job F"))
+    qtbot.wait(200)
+
+    assert not stages.has("jobs/f", "labels_printed")
+    assert client.batches == []
+
+
+# ---------------------------------------------------------------------------
+# stop / shutdown
+# ---------------------------------------------------------------------------
+
+
+def test_shutdown_idle_worker_is_fast(qtbot, store):
+    outbox, stages = store
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages)
+    worker.start()
+    qtbot.wait(50)
+    assert worker.shutdown(2000)
+    assert worker.isFinished()
+
+
+def test_shutdown_before_start_returns_true(store):
+    outbox, stages = store
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages)
+    assert worker.shutdown(100)
+
+
+def test_shutdown_drains_intake_without_sending(qtbot, store):
+    outbox, stages = store
+
+    def responder(batch, n):
+        return SendResult(outcome=ckops_client.OUTCOME_RETRY)
+
+    client = FakeClient(responder)
+    worker = CkopsSyncWorker(client, outbox, stages, base_backoff=60)
+    outbox.append(make_event(1))
+    worker.start()
+    qtbot.waitUntil(lambda: bool(client.batches), timeout=3000)
+
+    # Worker now waits 60 s of backoff. Submit and stop at once.
+    worker.submit(StageRequest("labels_printed", "jobs/g", "Job G"))
+    worker.stop()
+    assert worker.wait(3000)
+
+    assert stages.has("jobs/g", "labels_printed")
+    assert outbox.count() == 2
+    assert len(client.batches) == 1
+
+
+def test_submit_rejects_wrong_type(store):
+    outbox, stages = store
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages)
+    with pytest.raises(TypeError):
+        worker.submit({"stage": "files_ready"})
+
+
+# ---------------------------------------------------------------------------
+# isolation rules
+# ---------------------------------------------------------------------------
+
+
+def test_worker_never_touches_busy_lock_or_widgets():
+    source = inspect.getsource(ckops_sync_worker)
+    names = {
+        tok.string
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline)
+        if tok.type == tokenize.NAME
+    }
+    assert "_busy" not in names
+    assert "QtWidgets" not in names
+
+
+def test_worker_signals_exist():
+    assert hasattr(CkopsSyncWorker, "pendingChanged")
+    assert hasattr(CkopsSyncWorker, "parkedChanged")
+    assert hasattr(CkopsSyncWorker, "stateChanged")

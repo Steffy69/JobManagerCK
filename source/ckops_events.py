@@ -1,0 +1,233 @@
+"""CK OPS ingest event helpers for JobManagerCK.
+
+Pure functions, no I/O, no Qt. Safe to call from any thread.
+
+Frozen interface (Phase E, U2):
+    compute_jmck_ref(job_path, jobs_root=JOBS_ROOT) -> str | None
+    build_event(stage, jmck_ref, job_name, *, co_job_id=None, customer=None,
+                materials=None, occurred_at=None, event_id=None) -> dict
+    validate_event(event) -> tuple[str, ...]   # empty tuple = valid
+
+Event shape (ingest contract, see the Phase E build plan):
+    {event_id, jmck_ref, co_job_id|null, job_name, customer|null, stage,
+     occurred_at (ISO 8601 with timezone), materials|null}
+``materials`` is a list only on ``files_ready``; it is ``None`` otherwise.
+"""
+
+from __future__ import annotations
+
+import ntpath
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+JOBS_ROOT = r"S:\Jobs"
+PRINTED_SEGMENT = "printed"
+
+STAGE_FILES_READY = "files_ready"
+STAGE_LABELS_PRINTED = "labels_printed"
+STAGE_FILES_ON_USB = "files_on_usb"
+STAGES: tuple[str, ...] = (
+    STAGE_FILES_READY,
+    STAGE_LABELS_PRINTED,
+    STAGE_FILES_ON_USB,
+)
+
+EVENT_KEYS: frozenset[str] = frozenset({
+    "event_id",
+    "jmck_ref",
+    "co_job_id",
+    "job_name",
+    "customer",
+    "stage",
+    "occurred_at",
+    "materials",
+})
+
+MATERIAL_KEYS: frozenset[str] = frozenset({
+    "code",
+    "description",
+    "sheets",
+    "thickness_mm",
+    "width_mm",
+    "length_mm",
+})
+_MATERIAL_DIMENSION_KEYS = ("thickness_mm", "width_mm", "length_mm")
+
+# Fixed namespace so a (ref, stage) pair always gives the same event_id.
+# A replay after a lost stage record is then a server-side "duplicate".
+_EVENT_NAMESPACE = uuid.UUID("5f0c6f0e-3d8a-4c2b-9a51-6b1e0c7d2a40")
+
+
+def compute_jmck_ref(job_path: str, jobs_root: str = JOBS_ROOT) -> Optional[str]:
+    """Return the CK OPS join key for a job folder, or None.
+
+    Rule: path relative to ``jobs_root``, a leading ``printed\\`` removed,
+    ``/`` separators, lower case. Windows path rules are used on every OS.
+    Returns None when the path is outside ``jobs_root``, is the root
+    itself, or is the Printed folder itself.
+    """
+    if not isinstance(job_path, str) or not job_path.strip():
+        return None
+    root = ntpath.normcase(ntpath.normpath(jobs_root))
+    path = ntpath.normpath(job_path.strip())
+    path_cmp = ntpath.normcase(path)
+    if not path_cmp.startswith(root.rstrip("\\") + "\\"):
+        return None
+    relative = path[len(root.rstrip("\\")) + 1:]
+    parts = [p for p in relative.split("\\") if p]
+    if parts and parts[0].lower() == PRINTED_SEGMENT:
+        parts = parts[1:]
+    if not parts:
+        return None
+    return "/".join(parts).lower()
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def default_event_id(jmck_ref: str, stage: str) -> str:
+    """Deterministic event id for one stage of one job."""
+    return str(uuid.uuid5(_EVENT_NAMESPACE, f"{jmck_ref}|{stage}"))
+
+
+def build_event(
+    stage: str,
+    jmck_ref: str,
+    job_name: str,
+    *,
+    co_job_id: Optional[str] = None,
+    customer: Optional[str] = None,
+    materials: Optional[list[dict[str, Any]]] = None,
+    occurred_at: Optional[str] = None,
+    event_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Build one ingest event dict. Raises ValueError if it is not valid.
+
+    ``event_id`` defaults to ``default_event_id(jmck_ref, stage)``.
+    ``occurred_at`` defaults to now (UTC, ISO 8601 with offset).
+    The materials list is copied; the caller's list is not kept.
+    """
+    event = {
+        "event_id": event_id if event_id is not None
+        else default_event_id(jmck_ref, stage),
+        "jmck_ref": jmck_ref,
+        "co_job_id": co_job_id,
+        "job_name": job_name,
+        "customer": customer,
+        "stage": stage,
+        "occurred_at": occurred_at if occurred_at is not None else _now_iso(),
+        "materials": None if materials is None
+        else [dict(m) for m in materials],
+    }
+    errors = validate_event(event)
+    if errors:
+        raise ValueError("invalid CK OPS event: " + "; ".join(errors))
+    return event
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _validate_iso_tz(value: Any) -> Optional[str]:
+    if not isinstance(value, str) or not value:
+        return "occurred_at must be a non-empty string"
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return "occurred_at is not ISO 8601"
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return "occurred_at has no timezone"
+    return None
+
+
+def _validate_material(index: int, material: Any) -> list[str]:
+    prefix = f"materials[{index}]"
+    if not isinstance(material, dict):
+        return [f"{prefix} must be an object"]
+    errors: list[str] = []
+    keys = set(material)
+    if keys != MATERIAL_KEYS:
+        missing = sorted(MATERIAL_KEYS - keys)
+        extra = sorted(keys - MATERIAL_KEYS)
+        if missing:
+            errors.append(f"{prefix} missing keys {missing}")
+        if extra:
+            errors.append(f"{prefix} unknown keys {extra}")
+    code = material.get("code")
+    if not isinstance(code, str) or not code:
+        errors.append(f"{prefix}.code must be a non-empty string")
+    if not isinstance(material.get("description"), str):
+        errors.append(f"{prefix}.description must be a string")
+    sheets = material.get("sheets")
+    if not isinstance(sheets, int) or isinstance(sheets, bool) or sheets < 1:
+        errors.append(f"{prefix}.sheets must be an integer >= 1")
+    for key in _MATERIAL_DIMENSION_KEYS:
+        value = material.get(key)
+        if value is not None and (not _is_number(value) or value <= 0):
+            errors.append(f"{prefix}.{key} must be a positive number or null")
+    return errors
+
+
+def _validate_materials(stage: Any, materials: Any) -> list[str]:
+    if materials is None:
+        return []
+    if stage != STAGE_FILES_READY:
+        return ["materials must be null unless stage is files_ready"]
+    if not isinstance(materials, list):
+        return ["materials must be a list or null"]
+    errors: list[str] = []
+    for index, material in enumerate(materials):
+        errors.extend(_validate_material(index, material))
+    return errors
+
+
+def _validate_optional_str(event: dict[str, Any], key: str) -> list[str]:
+    value = event.get(key)
+    if value is not None and (not isinstance(value, str) or not value):
+        return [f"{key} must be a non-empty string or null"]
+    return []
+
+
+def validate_event(event: Any) -> tuple[str, ...]:
+    """Check one event against the ingest contract.
+
+    Returns a tuple of error strings; an empty tuple means valid.
+    Never raises. Error strings never contain event values.
+    """
+    if not isinstance(event, dict):
+        return ("event must be an object",)
+    errors: list[str] = []
+    keys = set(event)
+    if keys != EVENT_KEYS:
+        missing = sorted(EVENT_KEYS - keys)
+        extra = sorted(keys - EVENT_KEYS)
+        if missing:
+            errors.append(f"missing keys {missing}")
+        if extra:
+            errors.append(f"unknown keys {extra}")
+    event_id = event.get("event_id")
+    if not isinstance(event_id, str) or not event_id:
+        errors.append("event_id must be a non-empty string")
+    ref = event.get("jmck_ref")
+    if (
+        not isinstance(ref, str) or not ref or ref != ref.lower()
+        or "\\" in ref or ref.startswith("/") or ref.endswith("/")
+    ):
+        errors.append("jmck_ref must be a lower-case relative '/' path")
+    job_name = event.get("job_name")
+    if not isinstance(job_name, str) or not job_name:
+        errors.append("job_name must be a non-empty string")
+    errors.extend(_validate_optional_str(event, "co_job_id"))
+    errors.extend(_validate_optional_str(event, "customer"))
+    stage = event.get("stage")
+    if stage not in STAGES:
+        errors.append(f"stage must be one of {list(STAGES)}")
+    tz_error = _validate_iso_tz(event.get("occurred_at"))
+    if tz_error:
+        errors.append(tz_error)
+    errors.extend(_validate_materials(stage, event.get("materials")))
+    return tuple(errors)

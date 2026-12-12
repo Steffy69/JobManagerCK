@@ -1,0 +1,277 @@
+"""Tests for ``source/ckops_client.CkopsClient``.
+
+A fake session stands in for ``requests.Session``: no network call is
+made. Every response row of the Phase E contract has a test, and the API
+key must never appear in the log.
+"""
+
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+import ckops_client
+from ckops_client import CkopsClient, SendResult
+
+URL = "https://ckops.example.test/"
+KEY = "sekret-key-123456"
+
+
+class FakeResponse:
+    def __init__(self, status_code, body=None, bad_json=False):
+        self.status_code = status_code
+        self._body = body
+        self._bad_json = bad_json
+
+    def json(self):
+        if self._bad_json:
+            raise ValueError("not json")
+        return self._body
+
+
+class FakeSession:
+    """Records every post and returns queued responses or raises."""
+
+    def __init__(self, *responses):
+        self._responses = list(responses)
+        self.calls = []
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        self.calls.append(
+            {"url": url, "json": json, "headers": headers, "timeout": timeout}
+        )
+        item = self._responses.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+def ev(n):
+    return {"event_id": f"id-{n}", "jmck_ref": f"job/{n}", "stage": "labels_printed"}
+
+
+def results(*pairs):
+    return {
+        "results": [
+            {"event_id": i, "status": s, "detail": d} for i, s, d in pairs
+        ]
+    }
+
+
+# ---------------------------------------------------------------------------
+# request shape
+# ---------------------------------------------------------------------------
+
+
+def test_request_shape_url_header_timeout():
+    session = FakeSession(FakeResponse(200, results(("id-1", "applied", ""))))
+    client = CkopsClient(URL, KEY, session=session)
+
+    client.send([ev(1)])
+
+    call = session.calls[0]
+    assert call["url"] == "https://ckops.example.test/api/ingest/jobmanagerck/events"
+    assert call["headers"] == {"X-CKOPS-Key": KEY}
+    assert call["timeout"] == (5, 10)
+    assert call["json"] == {"events": [ev(1)]}
+
+
+def test_empty_batch_makes_no_request():
+    session = FakeSession()
+    result = CkopsClient(URL, KEY, session=session).send([])
+    assert result.outcome == ckops_client.OUTCOME_OK
+    assert session.calls == []
+
+
+def test_batch_over_100_is_refused():
+    client = CkopsClient(URL, KEY, session=FakeSession())
+    with pytest.raises(ValueError):
+        client.send([ev(i) for i in range(101)])
+
+
+@pytest.mark.parametrize("url,key", [("", KEY), (URL, "")])
+def test_empty_url_or_key_is_refused(url, key):
+    with pytest.raises(ValueError):
+        CkopsClient(url, key, session=FakeSession())
+
+
+def test_repr_hides_key():
+    assert KEY not in repr(CkopsClient(URL, KEY, session=FakeSession()))
+
+
+# ---------------------------------------------------------------------------
+# 200 rows
+# ---------------------------------------------------------------------------
+
+
+def test_200_applied_and_duplicate_are_removed():
+    body = results(("id-1", "applied", ""), ("id-2", "duplicate", "seen"))
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(200, body)))
+
+    result = client.send([ev(1), ev(2)])
+
+    assert result.outcome == ckops_client.OUTCOME_OK
+    assert result.is_success
+    assert result.remove_ids == frozenset({"id-1", "id-2"})
+    assert result.parked == ()
+    assert result.status_code == 200
+
+
+def test_200_rejected_is_parked_with_detail():
+    body = results(("id-1", "applied", ""), ("id-2", "rejected", "unknown job"))
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(200, body)))
+
+    result = client.send([ev(1), ev(2)])
+
+    assert result.outcome == ckops_client.OUTCOME_OK
+    assert result.remove_ids == frozenset({"id-1"})
+    assert result.parked == (("id-2", "unknown job"),)
+
+
+def test_200_missing_event_id_is_kept():
+    body = results(("id-1", "applied", ""))
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(200, body)))
+
+    result = client.send([ev(1), ev(2)])
+
+    assert result.remove_ids == frozenset({"id-1"})
+    assert "id-2" not in result.remove_ids
+    assert all(p[0] != "id-2" for p in result.parked)
+
+
+def test_200_unknown_status_and_foreign_ids_are_kept():
+    body = results(("id-1", "weird", ""), ("other", "applied", ""))
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(200, body)))
+
+    result = client.send([ev(1)])
+
+    assert result.remove_ids == frozenset()
+    assert result.parked == ()
+
+
+@pytest.mark.parametrize(
+    "response",
+    [FakeResponse(200, bad_json=True), FakeResponse(200, {"nope": 1}), FakeResponse(200, [])],
+)
+def test_200_bad_body_is_retry(response):
+    client = CkopsClient(URL, KEY, session=FakeSession(response))
+    result = client.send([ev(1)])
+    assert result.outcome == ckops_client.OUTCOME_RETRY
+    assert result.remove_ids == frozenset()
+
+
+# ---------------------------------------------------------------------------
+# error rows
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_auth_error_keeps_all(status):
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(status)))
+    result = client.send([ev(1), ev(2)])
+    assert result.outcome == ckops_client.OUTCOME_AUTH_ERROR
+    assert result.remove_ids == frozenset()
+    assert result.parked == ()
+    assert result.status_code == status
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+def test_bad_request_batch_splits(status):
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(status)))
+    result = client.send([ev(1), ev(2)])
+    assert result.outcome == ckops_client.OUTCOME_SPLIT
+    assert result.remove_ids == frozenset()
+    assert result.parked == ()
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+def test_bad_request_single_is_parked(status):
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(status)))
+    result = client.send([ev(7)])
+    assert result.outcome == ckops_client.OUTCOME_REJECTED
+    assert result.parked == (("id-7", f"HTTP {status}"),)
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504, 404, 302])
+def test_transient_status_is_retry(status):
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(status)))
+    result = client.send([ev(1), ev(2)])
+    assert result.outcome == ckops_client.OUTCOME_RETRY
+    assert result.remove_ids == frozenset()
+    assert result.parked == ()
+
+
+@pytest.mark.parametrize(
+    "exc", [ConnectionError("down"), TimeoutError("slow"), OSError("dns")]
+)
+def test_network_error_is_retry(exc):
+    client = CkopsClient(URL, KEY, session=FakeSession(exc))
+    result = client.send([ev(1)])
+    assert result.outcome == ckops_client.OUTCOME_RETRY
+    assert result.status_code is None
+
+
+def test_requests_exception_is_retry():
+    requests = pytest.importorskip("requests")
+    exc = requests.ConnectionError("refused")
+    client = CkopsClient(URL, KEY, session=FakeSession(exc))
+    assert client.send([ev(1)]).outcome == ckops_client.OUTCOME_RETRY
+
+
+# ---------------------------------------------------------------------------
+# key never logged
+# ---------------------------------------------------------------------------
+
+
+def test_key_never_in_log(caplog):
+    caplog.set_level(logging.DEBUG)
+    exc = ConnectionError(f"failed with headers X-CKOPS-Key: {KEY}")
+    session = FakeSession(
+        FakeResponse(200, results(("id-1", "rejected", "bad"), ("id-2", "weird", ""))),
+        FakeResponse(401),
+        FakeResponse(422),
+        FakeResponse(422),
+        FakeResponse(503),
+        FakeResponse(200, bad_json=True),
+        exc,
+    )
+    client = CkopsClient(URL, KEY, session=session)
+    client.send([ev(1), ev(2), ev(3)])
+    client.send([ev(1)])
+    client.send([ev(1), ev(2)])
+    client.send([ev(1)])
+    client.send([ev(1)])
+    client.send([ev(1)])
+    client.send([ev(1)])
+    client.close()
+
+    assert caplog.records, "expected some log output"
+    assert KEY not in caplog.text
+    for record in caplog.records:
+        assert KEY not in record.getMessage()
+        assert KEY not in str(record.args)
+
+
+def test_send_result_is_frozen():
+    result = SendResult(outcome="ok")
+    with pytest.raises(Exception):
+        result.outcome = "retry"  # type: ignore[misc]
+
+
+def test_default_session_is_requests_session(monkeypatch):
+    requests = pytest.importorskip("requests")
+    created = []
+
+    class Dummy:
+        def post(self, *a, **k):
+            return FakeResponse(503)
+
+        def close(self):
+            created.append("closed")
+
+    monkeypatch.setattr(requests, "Session", lambda: created.append("made") or Dummy())
+    client = CkopsClient(URL, KEY)
+    assert client.send([ev(1)]).outcome == ckops_client.OUTCOME_RETRY
+    client.close()
+    assert created == ["made", "closed"]

@@ -29,6 +29,7 @@ from PyQt5.QtWidgets import (
     QPushButton,
 )
 
+import ckops_bridge
 import preflight
 import print_sequencer
 import printer_service
@@ -160,6 +161,12 @@ class JobManager(QMainWindow):
         self.centralwidget.layout().insertWidget(2, self._drop_zone)
 
         self._setup_ui()
+
+        # CK OPS client (Phase E). NullBridge when ckops_enabled is False:
+        # no thread, no widget, no files. Called via the module so tests
+        # can patch ckops_bridge.create_bridge.
+        self._ckops = ckops_bridge.create_bridge(self._settings)
+        self._ckops.start(self.statusbar)
 
         # Starts a worker thread and returns immediately, so the window is
         # on screen and interactive while the S: drive is being walked.
@@ -492,6 +499,9 @@ class JobManager(QMainWindow):
 
         changed = self._populate_tree()
 
+        # CK OPS files_ready detection: queues requests only, no I/O here.
+        self._ckops.on_jobs_scanned(self._active_jobs)
+
         # Only refresh the counts when something actually changed, so a
         # running transfer or print keeps its progress message visible.
         if changed:
@@ -820,6 +830,10 @@ class JobManager(QMainWindow):
         if success:
             self._history.mark_moved_to_printed(job.name, job.job_type.name)
             self._dropped_jobs.pop(job.name, None)
+            # D2: CO labels_printed on Move to Printed (pre-move job path).
+            self._ckops.on_job_action(
+                ckops_bridge.ACTION_MOVED_TO_PRINTED, job
+            )
             self._set_ui_busy(False)
             self.statusbar.showMessage(f"Moved {job.name} to Printed")
         else:
@@ -915,6 +929,8 @@ class JobManager(QMainWindow):
                 self._history.mark_printed(job.name, job.job_type.name)
             elif history_action == "nc_copied":
                 self._history.mark_nc_copied(job.name, job.job_type.name)
+            # CK OPS labels_printed / files_on_usb (queue only).
+            self._ckops.on_job_action(history_action, job)
 
             self._set_ui_busy(False)
             self.statusbar.showMessage("Ready")
@@ -1052,6 +1068,11 @@ class JobManager(QMainWindow):
                 logger.error("Active worker did not stop within 15s")
 
         self._updates.shutdown()
+
+        # CK OPS worker: drain up to 10 s, wait up to 12 s.
+        ckops = getattr(self, "_ckops", None)
+        if ckops is not None:
+            ckops.shutdown()
 
         timer = getattr(self, "_refresh_timer", None)
         if timer is not None:

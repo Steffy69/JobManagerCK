@@ -1,0 +1,224 @@
+"""Durable FIFO outbox of CK OPS events (JSON Lines).
+
+Files (default dir ``~/.jobmanager``):
+    ckops_outbox.jsonl          pending events, one JSON object per line
+    ckops_parked.jsonl          events the server rejected: {event, reason, parked_at}
+    ckops_outbox.corrupt.jsonl  unreadable or invalid lines, kept for a human
+
+Append = lock + append + flush + fsync. Remove/park = compaction via
+temp file + fsync + ``os.replace``. Construction creates no file.
+Thread-safe inside one process (one writer process is assumed).
+
+Frozen interface (Phase E, U2):
+    Outbox(path=None, parked_path=None, corrupt_path=None)
+    Outbox.append(event) -> bool          # False = same event_id already pending
+                                          # raises OutboxFull, ValueError
+    Outbox.pending(limit=None) -> list[dict]   # FIFO, copies
+    Outbox.remove(event_ids) -> int       # number removed
+    Outbox.park(event_ids, reason) -> int # number moved to the parked file
+    Outbox.count() -> int                 # pending count
+    Outbox.parked_count() -> int
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import os
+import threading
+from datetime import datetime, timezone
+from typing import Any, Iterable, Optional
+
+from ckops_events import validate_event
+from ckops_stages import CKOPS_DIR, atomic_write_text
+
+logger = logging.getLogger(__name__)
+
+OUTBOX_PATH = os.path.join(CKOPS_DIR, "ckops_outbox.jsonl")
+PARKED_PATH = os.path.join(CKOPS_DIR, "ckops_parked.jsonl")
+CORRUPT_PATH = os.path.join(CKOPS_DIR, "ckops_outbox.corrupt.jsonl")
+
+WARN_PENDING = 2_000
+MAX_PENDING = 20_000
+
+
+class OutboxFull(RuntimeError):
+    """Raised by ``Outbox.append`` at ``MAX_PENDING`` pending events."""
+
+    code = "outbox_full"
+
+
+def _append_lines(path: str, lines: Iterable[str]) -> None:
+    """Append lines to ``path`` with flush + fsync.
+
+    If the file ends in a torn (unterminated) line, a newline is written
+    first so the new line stays parseable.
+    """
+    target_dir = os.path.dirname(path)
+    if target_dir:
+        os.makedirs(target_dir, exist_ok=True)
+    needs_newline = False
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        with open(path, "rb") as fh:
+            fh.seek(-1, os.SEEK_END)
+            needs_newline = fh.read(1) != b"\n"
+    with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        if needs_newline:
+            fh.write("\n")
+        for line in lines:
+            fh.write(line + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _dumps(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+class Outbox:
+    """File-backed FIFO queue of ingest events."""
+
+    def __init__(
+        self,
+        path: Optional[str] = None,
+        parked_path: Optional[str] = None,
+        corrupt_path: Optional[str] = None,
+    ) -> None:
+        self._path = path or OUTBOX_PATH
+        self._parked_path = parked_path or PARKED_PATH
+        self._corrupt_path = corrupt_path or CORRUPT_PATH
+        self._lock = threading.Lock()
+        self._events: Optional[tuple[dict[str, Any], ...]] = None
+        self._parked: Optional[int] = None
+
+    # -- loading ---------------------------------------------------------
+
+    def _ensure_loaded(self) -> tuple[dict[str, Any], ...]:
+        if self._events is None:
+            self._events = self._load()
+        return self._events
+
+    def _load(self) -> tuple[dict[str, Any], ...]:
+        if not os.path.exists(self._path):
+            return ()
+        good: list[dict[str, Any]] = []
+        bad: list[str] = []
+        seen: set[str] = set()
+        with open(self._path, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    bad.append(line)
+                    continue
+                if validate_event(event):
+                    bad.append(line)
+                    continue
+                if event["event_id"] in seen:
+                    continue
+                seen.add(event["event_id"])
+                good.append(event)
+        if bad:
+            logger.warning(
+                "CK OPS outbox: %d bad line(s) moved to %s",
+                len(bad), self._corrupt_path,
+            )
+            _append_lines(self._corrupt_path, bad)
+            self._rewrite(good)
+        events = tuple(good)
+        if len(events) >= WARN_PENDING:
+            logger.warning("CK OPS outbox has %d pending events", len(events))
+        return events
+
+    def _rewrite(self, events: Iterable[dict[str, Any]]) -> None:
+        text = "".join(_dumps(e) + "\n" for e in events)
+        atomic_write_text(self._path, text)
+
+    # -- public API ------------------------------------------------------
+
+    def append(self, event: dict[str, Any]) -> bool:
+        """Append one valid event. Returns False if its id is already pending."""
+        errors = validate_event(event)
+        if errors:
+            raise ValueError("invalid CK OPS event: " + "; ".join(errors))
+        with self._lock:
+            events = self._ensure_loaded()
+            if any(e["event_id"] == event["event_id"] for e in events):
+                return False
+            if len(events) >= MAX_PENDING:
+                raise OutboxFull(
+                    f"CK OPS outbox full ({MAX_PENDING} pending events)"
+                )
+            stored = copy.deepcopy(event)
+            _append_lines(self._path, [_dumps(stored)])
+            self._events = events + (stored,)
+            if len(self._events) == WARN_PENDING:
+                logger.warning(
+                    "CK OPS outbox reached %d pending events", WARN_PENDING
+                )
+            return True
+
+    def pending(self, limit: Optional[int] = None) -> list[dict[str, Any]]:
+        """Return pending events oldest first (deep copies)."""
+        with self._lock:
+            events = self._ensure_loaded()
+            chosen = events if limit is None else events[:max(limit, 0)]
+            return [copy.deepcopy(e) for e in chosen]
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._ensure_loaded())
+
+    def remove(self, event_ids: Iterable[str]) -> int:
+        """Remove events by id. Unknown ids are ignored."""
+        ids = set(event_ids)
+        with self._lock:
+            events = self._ensure_loaded()
+            kept = tuple(e for e in events if e["event_id"] not in ids)
+            removed = len(events) - len(kept)
+            if removed:
+                self._rewrite(kept)
+                self._events = kept
+            return removed
+
+    def park(self, event_ids: Iterable[str], reason: str) -> int:
+        """Move pending events to the parked file with a reason.
+
+        The parked file is written (and fsynced) before the outbox is
+        compacted, so a crash between the two never loses an event.
+        """
+        ids = set(event_ids)
+        with self._lock:
+            events = self._ensure_loaded()
+            moving = [e for e in events if e["event_id"] in ids]
+            if not moving:
+                return 0
+            parked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            _append_lines(self._parked_path, [
+                _dumps({"event": e, "reason": str(reason), "parked_at": parked_at})
+                for e in moving
+            ])
+            kept = tuple(e for e in events if e["event_id"] not in ids)
+            self._rewrite(kept)
+            self._events = kept
+            if self._parked is not None:
+                self._parked += len(moving)
+            logger.warning("CK OPS: parked %d event(s)", len(moving))
+            return len(moving)
+
+    def parked_count(self) -> int:
+        with self._lock:
+            if self._parked is None:
+                self._parked = self._count_lines(self._parked_path)
+            return self._parked
+
+    @staticmethod
+    def _count_lines(path: str) -> int:
+        if not os.path.exists(path):
+            return 0
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return sum(1 for line in fh if line.strip())

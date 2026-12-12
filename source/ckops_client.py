@@ -1,0 +1,270 @@
+"""HTTP client for the CK OPS ingest endpoint.
+
+``CkopsClient.send(events)`` posts one batch of stage events to
+``POST {url}/api/ingest/jobmanagerck/events`` and turns the response into a
+``SendResult``. The result says which events the outbox must remove, which
+it must park, and what the sync worker must do next. The client never
+touches the outbox itself and never retries: the worker owns both.
+
+Response handling (frozen contract, see the Phase E build plan):
+
+=========================  ===============================================
+Response                   Result
+=========================  ===============================================
+200 ``applied/duplicate``  remove the event
+200 ``rejected``           park the event with the server ``detail``
+200, event id missing      keep the event (sent again next cycle)
+401 / 403                  keep all, outcome ``auth_error``
+400 / 413 / 422, batch>1   keep all, outcome ``split`` (singles next cycle)
+400 / 413 / 422, single    park the event, outcome ``rejected``
+408 / 429 / 5xx / network  keep all, outcome ``retry``
+=========================  ===============================================
+
+Security: the API key is sent only in the ``X-CKOPS-Key`` header. It is
+never logged, and request headers are never logged.
+
+This runs on the sync worker thread only, never on the GUI thread.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from typing import Any, Optional, Sequence
+
+logger = logging.getLogger(__name__)
+
+#: Path of the ingest endpoint, appended to the configured base URL.
+INGEST_PATH = "/api/ingest/jobmanagerck/events"
+
+#: Header that carries the API key.
+API_KEY_HEADER = "X-CKOPS-Key"
+
+#: ``(connect, read)`` timeout in seconds for every request.
+REQUEST_TIMEOUT = (5, 10)
+
+#: Largest batch the server accepts.
+MAX_BATCH = 100
+
+#: Outcome values in ``SendResult.outcome``.
+OUTCOME_OK = "ok"
+OUTCOME_AUTH_ERROR = "auth_error"
+OUTCOME_SPLIT = "split"
+OUTCOME_REJECTED = "rejected"
+OUTCOME_RETRY = "retry"
+
+_REMOVE_STATUSES = frozenset({"applied", "duplicate"})
+_PARK_STATUS = "rejected"
+_AUTH_CODES = frozenset({401, 403})
+_BAD_REQUEST_CODES = frozenset({400, 413, 422})
+
+
+@dataclass(frozen=True)
+class SendResult:
+    """Outcome of one ``CkopsClient.send`` call.
+
+    ``remove_ids``
+        Event ids the server stored (``applied`` or ``duplicate``). The
+        outbox removes them.
+    ``parked``
+        ``(event_id, detail)`` pairs the outbox moves to the parked file.
+    ``outcome``
+        One of ``ok``, ``auth_error``, ``split``, ``rejected``, ``retry``.
+        Every event not in ``remove_ids`` or ``parked`` stays in the outbox.
+    ``status_code``
+        HTTP status, or ``None`` for a network error.
+    ``detail``
+        Short reason for the log and the UI. Never contains the API key.
+    """
+
+    outcome: str
+    remove_ids: frozenset = frozenset()
+    parked: tuple = ()
+    status_code: Optional[int] = None
+    detail: str = ""
+
+    @property
+    def is_success(self) -> bool:
+        """True when the server answered 200 with a readable body."""
+        return self.outcome == OUTCOME_OK
+
+
+def _event_ids(events: Sequence[dict]) -> tuple:
+    return tuple(str(e.get("event_id", "")) for e in events)
+
+
+class CkopsClient:
+    """Posts event batches to CK OPS.
+
+    ``session`` is injectable for tests. It must have a ``post(url, json=,
+    headers=, timeout=)`` method that returns an object with
+    ``status_code`` and ``json()``. When it is ``None`` a
+    ``requests.Session`` is created on first use (``requests`` is imported
+    lazily so module import stays cheap in the frozen exe).
+    """
+
+    def __init__(self, url: str, key: str, session: Any = None) -> None:
+        if not url:
+            raise ValueError("CK OPS url is empty")
+        if not key:
+            raise ValueError("CK OPS api key is empty")
+        self._endpoint = url.rstrip("/") + INGEST_PATH
+        self._key = key
+        self._session = session
+
+    def __repr__(self) -> str:  # never show the key
+        return f"CkopsClient(endpoint={self._endpoint!r})"
+
+    @property
+    def endpoint(self) -> str:
+        """Full ingest URL (contains no secret)."""
+        return self._endpoint
+
+    def _get_session(self) -> Any:
+        if self._session is None:
+            import requests
+
+            self._session = requests.Session()
+        return self._session
+
+    def close(self) -> None:
+        """Close the underlying session if it supports it."""
+        session = self._session
+        if session is not None and hasattr(session, "close"):
+            try:
+                session.close()
+            except Exception:  # noqa: BLE001 - close must never raise
+                logger.debug("CK OPS session close failed", exc_info=False)
+
+    # ------------------------------------------------------------------
+    # send
+    # ------------------------------------------------------------------
+
+    def send(self, events: Sequence[dict]) -> SendResult:
+        """Post ``events`` (1..100) and classify the response."""
+        batch = list(events)
+        if not batch:
+            return SendResult(outcome=OUTCOME_OK, detail="empty batch")
+        if len(batch) > MAX_BATCH:
+            raise ValueError(f"batch too large: {len(batch)} > {MAX_BATCH}")
+
+        try:
+            response = self._get_session().post(
+                self._endpoint,
+                json={"events": batch},
+                headers={API_KEY_HEADER: self._key},
+                timeout=REQUEST_TIMEOUT,
+            )
+        except Exception as exc:  # noqa: BLE001 - any transport error = retry
+            # Log the exception type only: some transport errors repeat the
+            # request, and the request carries the key in a header.
+            logger.warning(
+                "CK OPS send failed (network): %s", type(exc).__name__
+            )
+            return SendResult(
+                outcome=OUTCOME_RETRY, detail=f"network: {type(exc).__name__}"
+            )
+
+        status = getattr(response, "status_code", None)
+        if status == 200:
+            return self._classify_ok(batch, response)
+        return self._classify_error(batch, status)
+
+    # ------------------------------------------------------------------
+    # classification
+    # ------------------------------------------------------------------
+
+    def _classify_ok(self, batch: list, response: Any) -> SendResult:
+        try:
+            body = response.json()
+        except (ValueError, json.JSONDecodeError):
+            logger.warning("CK OPS answered 200 with a body that is not JSON")
+            return SendResult(
+                outcome=OUTCOME_RETRY, status_code=200, detail="bad body"
+            )
+
+        results = body.get("results") if isinstance(body, dict) else None
+        if not isinstance(results, list):
+            logger.warning("CK OPS answered 200 without a results list")
+            return SendResult(
+                outcome=OUTCOME_RETRY, status_code=200, detail="no results"
+            )
+
+        sent_ids = set(_event_ids(batch))
+        remove: set = set()
+        parked: list = []
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            event_id = str(item.get("event_id", ""))
+            if event_id not in sent_ids:
+                continue
+            status = item.get("status")
+            if status in _REMOVE_STATUSES:
+                remove.add(event_id)
+            elif status == _PARK_STATUS:
+                detail = str(item.get("detail") or "rejected")
+                parked.append((event_id, detail))
+                logger.warning(
+                    "CK OPS rejected event %s: %s", event_id, detail
+                )
+            else:
+                logger.warning(
+                    "CK OPS returned unknown status %r for event %s",
+                    status,
+                    event_id,
+                )
+
+        parked_ids = {p[0] for p in parked}
+        missing = sent_ids - remove - parked_ids
+        if missing:
+            logger.warning(
+                "CK OPS result missing for %d event(s); kept for retry",
+                len(missing),
+            )
+        return SendResult(
+            outcome=OUTCOME_OK,
+            remove_ids=frozenset(remove),
+            parked=tuple(parked),
+            status_code=200,
+            detail=f"{len(remove)} stored, {len(parked)} rejected",
+        )
+
+    def _classify_error(self, batch: list, status: Optional[int]) -> SendResult:
+        if status in _AUTH_CODES:
+            logger.warning("CK OPS key rejected (HTTP %s)", status)
+            return SendResult(
+                outcome=OUTCOME_AUTH_ERROR,
+                status_code=status,
+                detail=f"HTTP {status}",
+            )
+
+        if status in _BAD_REQUEST_CODES:
+            if len(batch) > 1:
+                logger.warning(
+                    "CK OPS refused a batch of %d (HTTP %s); "
+                    "sending one by one next cycle",
+                    len(batch),
+                    status,
+                )
+                return SendResult(
+                    outcome=OUTCOME_SPLIT,
+                    status_code=status,
+                    detail=f"HTTP {status}",
+                )
+            event_id = _event_ids(batch)[0]
+            detail = f"HTTP {status}"
+            logger.warning("CK OPS refused event %s (%s); parked", event_id, detail)
+            return SendResult(
+                outcome=OUTCOME_REJECTED,
+                parked=((event_id, detail),),
+                status_code=status,
+                detail=detail,
+            )
+
+        # 408, 429, 5xx and anything unexpected: keep and back off.
+        logger.warning("CK OPS send failed (HTTP %s); will retry", status)
+        return SendResult(
+            outcome=OUTCOME_RETRY, status_code=status, detail=f"HTTP {status}"
+        )
