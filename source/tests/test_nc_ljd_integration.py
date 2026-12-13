@@ -74,7 +74,8 @@ def test_broken_ljd_falls_back_to_pics(tmp_path):
         ("16mm Warm Oak", 2),
     ]
     assert all("edge_tapes" not in m for m in materials)
-    assert len(warnings) == 3
+    # The first failed .ljd stops the .ljd source: one warning names it.
+    assert len(warnings) == 1 and ".ljd materials not used" in warnings[0]
 
 
 def test_no_label_files_uses_file_name_fallback_and_skips_flip(tmp_path):

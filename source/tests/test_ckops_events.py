@@ -221,7 +221,7 @@ def test_validate_material_without_raw_name_still_ok():
     {"edge_tapes": "x"},
     {"edge_tapes": ["x"]},
     {"edge_tapes": [{"raw_name": "", "edges": 1, "length_mm": None}]},
-    {"edge_tapes": [{"raw_name": "T", "edges": 0, "length_mm": None}]},
+    {"edge_tapes": [{"raw_name": "T", "edges": -1, "length_mm": None}]},
     {"edge_tapes": [{"raw_name": "T", "edges": True, "length_mm": None}]},
     {"edge_tapes": [{"raw_name": "T", "edges": 1, "length_mm": 0}]},
     {"edge_tapes": [{"raw_name": "T", "edges": 1}]},

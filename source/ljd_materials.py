@@ -15,9 +15,25 @@ The job also has ``<job>_pics.xml`` with one ``<SheetName>`` and ``<Plate>``
 per ``.nc`` file (Flip files included). It is the fallback when no ``.ljd``
 can be read.
 
-Files are parsed with ``iterparse`` and cleared as they stream, and a file
-larger than ``MAX_LABEL_FILE_BYTES`` is refused. Nothing in the job folder
-is executed. This module does file I/O: call it from a worker thread.
+Each file is read with one ``read()`` (SMB shares are slow with many small
+reads) and fed to ``XMLPullParser`` in ``FEED_CHUNK_BYTES`` slices; finished
+elements are cleared as they stream. A file larger than
+``MAX_LABEL_FILE_BYTES`` is refused. XML safety comes from expat: external
+entities are never loaded (an unknown entity is a parse error) and the
+expat amplification limit refuses entity bombs. Any error in one file makes
+that file a failed file (``LjdParseError``). Nothing in the job folder is
+executed. This module does file I/O: call it from a worker thread.
+
+Trust rule (review fix, 2026-12-13): ``summarise_ljd_job`` returns ``None``
+when any ``.ljd`` file fails, or when the distinct-sheet count of a
+material set (file name without ``_NNNN``) does not match its ``.nc``
+sheet files. The caller then uses the next source (``_pics.xml``, then the
+``.nc`` files), so a job is never sent with too few sheets.
+
+``edges_incomplete`` (optional int on a material line): number of pieces
+(label quantity applied) with at least one edge whose tape name is a
+CabMaster error value such as ``#ERR!``. Those edges are missing from
+``edge_tapes``.
 """
 
 from __future__ import annotations
@@ -27,8 +43,9 @@ import math
 import os
 import re
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from material_resolver import normalise_material, resolve_material
 
@@ -38,6 +55,9 @@ LJD_SUFFIX = ".ljd"
 PICS_SUFFIX = "_pics.xml"
 # Real .ljd files are 0.4-0.8 MB (images); anything this big is not a label file.
 MAX_LABEL_FILE_BYTES = 64 * 1024 * 1024
+# The file is in memory after one read; feed the parser in slices so it can
+# clear finished elements and memory stays near one file.
+FEED_CHUNK_BYTES = 1024 * 1024
 
 SIDES: Tuple[str, ...] = ("Top", "Bottom", "Left", "Right", "Front")
 # Side -> its "Label Edge <flag>" field. Front has no flag field.
@@ -45,6 +65,7 @@ _SIDE_FLAGS = {"Top": "Top", "Bottom": "Bot", "Left": "Left", "Right": "Right"}
 
 _EXTRA_SIDE_RE = re.compile(r"(?:_(?:flip|notnested))+$", re.IGNORECASE)
 _SHEET_NUMBER_RE = re.compile(r"_\d+$")
+_FILE_SUFFIX_RE = re.compile(r"\.[^.]*$")
 _THICKNESS_IN_NAME_RE = re.compile(r"(\d+(?:\.\d+)?)\s*mm", re.IGNORECASE)
 _EDGING_CODE_RE = re.compile(r"^(?:(\d)L)?(?:(\d)S)?$", re.IGNORECASE)
 # CabMaster writes spreadsheet-style errors ("#ERR!") into some edge fields.
@@ -107,6 +128,18 @@ def sheet_key(sheet_name: str) -> str:
     return normalise_material(strip_extra_side(sheet_name))
 
 
+def material_set(path: str) -> str:
+    """Material set of a job file: ``.../Job_Oak_0002_Flip.nc`` -> ``"job_oak"``."""
+    stem = _FILE_SUFFIX_RE.sub("", os.path.basename(path))
+    return _SHEET_NUMBER_RE.sub("", strip_extra_side(stem)).strip().lower()
+
+
+def is_extra_side_path(path: str) -> bool:
+    """True for a ``_Flip`` / ``_NotNested`` file (other side of a sheet)."""
+    stem = _FILE_SUFFIX_RE.sub("", os.path.basename(path))
+    return strip_extra_side(stem) != stem.strip()
+
+
 def thickness_from_name(name: str) -> Optional[float]:
     match = _THICKNESS_IN_NAME_RE.search(name or "")
     return float(match.group(1)) if match else None
@@ -149,41 +182,76 @@ def _plate_dims(plate: ET.Element) -> Tuple[Optional[float], Optional[float]]:
     return length_mm, width_mm
 
 
-def _check_size(path: str) -> None:
+def _read_capped(path: str) -> bytes:
+    """Whole file in one ``read()``; refuses files over ``MAX_LABEL_FILE_BYTES``."""
     try:
-        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            if size > MAX_LABEL_FILE_BYTES:
+                raise LjdParseError(f"File too large ({size} bytes)", path)
+            data = handle.read(MAX_LABEL_FILE_BYTES + 1)
     except OSError as exc:
         raise LjdParseError(f"Cannot open file: {exc}", path) from exc
-    if size > MAX_LABEL_FILE_BYTES:
-        raise LjdParseError(f"File too large ({size} bytes)", path)
+    if len(data) > MAX_LABEL_FILE_BYTES:
+        raise LjdParseError(f"File too large (over {MAX_LABEL_FILE_BYTES} bytes)", path)
+    return data
+
+
+def _feed_slices(data: bytes):
+    """``FEED_CHUNK_BYTES`` slices of ``data``, then ``None`` (= close the parser)."""
+    view = memoryview(data)
+    for offset in range(0, len(data), FEED_CHUNK_BYTES):
+        yield view[offset:offset + FEED_CHUNK_BYTES]
+    yield None
 
 
 def _iter_elements(path: str, root_tag: str, tags: Sequence[str]):
     """Stream ``(tag, element)`` for direct children of the root with a wanted tag.
 
-    Every finished root child is dropped from the tree, so memory stays flat.
+    The file is read once, then parsed with ``XMLPullParser``. Every finished
+    root child is dropped from the tree, so memory stays near one file. Any
+    error is raised as ``LjdParseError`` naming the file.
     """
-    _check_size(path)
+    data = _read_capped(path)
+    parser = ET.XMLPullParser(events=("start", "end"))
     depth = 0
     root = None
     try:
-        for event, elem in ET.iterparse(path, events=("start", "end")):
-            if event == "start":
-                if root is None:
-                    root = elem
-                    if elem.tag != root_tag:
-                        raise LjdParseError(f"Root element is <{elem.tag}>, expected <{root_tag}>", path)
-                depth += 1
-                continue
-            depth -= 1
-            if depth == 1:
-                if elem.tag in tags:
-                    yield elem.tag, elem
-                root.clear()
+        for piece in _feed_slices(data):
+            if piece is None:
+                parser.close()
+            else:
+                parser.feed(piece)
+            for event, elem in parser.read_events():
+                if event == "start":
+                    if root is None:
+                        root = elem
+                        if elem.tag != root_tag:
+                            raise LjdParseError(f"Root element is <{elem.tag}>, expected <{root_tag}>", path)
+                    depth += 1
+                    continue
+                depth -= 1
+                if depth == 1:
+                    if elem.tag in tags:
+                        yield elem.tag, elem
+                    root.clear()
+    except LjdParseError:
+        raise
     except ET.ParseError as exc:
         raise LjdParseError(f"Not valid XML: {exc}", path) from exc
-    except OSError as exc:
-        raise LjdParseError(f"Cannot open file: {exc}", path) from exc
+    except Exception as exc:  # noqa: BLE001 - e.g. LookupError for a bogus encoding=
+        raise LjdParseError(f"Cannot parse file ({type(exc).__name__}: {exc})", path) from exc
+
+
+@contextmanager
+def _as_parse_error(path: str):
+    """Turn any error while reading one file into ``LjdParseError`` naming it."""
+    try:
+        yield
+    except LjdParseError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - one bad file must never null the job
+        raise LjdParseError(f"Cannot read file ({type(exc).__name__}: {exc})", path) from exc
 
 
 # -- .ljd --------------------------------------------------------------------
@@ -234,27 +302,29 @@ def _parse_part(fields: Dict[str, str]) -> LjdPart:
 
 
 def parse_ljd_file(path: str) -> LjdSheetFile:
-    """Parse one CabMaster ``.ljd`` label file. Raises ``LjdParseError``."""
+    """Parse one CabMaster ``.ljd`` label file. Raises ``LjdParseError`` only."""
     plate: Tuple[Optional[float], Optional[float]] = (None, None)
     parts: List[LjdPart] = []
-    for tag, elem in _iter_elements(path, "LabelJobData", ("Plate", "LabelData")):
-        if tag == "Plate":
-            plate = _plate_dims(elem)
-        else:
-            parts.append(_parse_part(_label_fields(elem)))
+    with _as_parse_error(path):
+        for tag, elem in _iter_elements(path, "LabelJobData", ("Plate", "LabelData")):
+            if tag == "Plate":
+                plate = _plate_dims(elem)
+            else:
+                parts.append(_parse_part(_label_fields(elem)))
     return LjdSheetFile(path=path, plate_length=plate[0], plate_width=plate[1], parts=tuple(parts))
 
 
 def parse_pics_file(path: str) -> Tuple[PicsSheet, ...]:
-    """Parse ``<job>_pics.xml``: one entry per ``.nc`` file. Raises ``LjdParseError``."""
+    """Parse ``<job>_pics.xml``: one entry per ``.nc`` file. Raises ``LjdParseError`` only."""
     sheets: List[PicsSheet] = []
-    for _tag, elem in _iter_elements(path, "Thumbnails", ("DataField",)):
-        props = elem.find("Properties")
-        if props is None:
-            continue
-        plate = props.find("Plate")
-        length_mm, width_mm = _plate_dims(plate) if plate is not None else (None, None)
-        sheets.append(PicsSheet((props.findtext("SheetName") or "").strip(), length_mm, width_mm))
+    with _as_parse_error(path):
+        for _tag, elem in _iter_elements(path, "Thumbnails", ("DataField",)):
+            props = elem.find("Properties")
+            if props is None:
+                continue
+            plate = props.find("Plate")
+            length_mm, width_mm = _plate_dims(plate) if plate is not None else (None, None)
+            sheets.append(PicsSheet((props.findtext("SheetName") or "").strip(), length_mm, width_mm))
     return tuple(sheets)
 
 
@@ -321,6 +391,7 @@ class _Group:
     width: Optional[float]
     sheets: Tuple[str, ...]
     tapes: Tuple[Tuple[str, Dict[str, Any]], ...]
+    incomplete: int = 0  # pieces with an error edge value ("#ERR!")
 
 
 def _rounded_tape(tape: Dict[str, Any]) -> Dict[str, Any]:
@@ -340,6 +411,8 @@ def _material_row(group: _Group) -> Dict[str, Any]:
     }
     if group.tapes:
         row["edge_tapes"] = [_rounded_tape(tape) for _name, tape in group.tapes]
+    if group.incomplete:
+        row["edges_incomplete"] = group.incomplete
     return row
 
 
@@ -350,9 +423,12 @@ def _add_sheet(groups: Dict[Tuple[Any, ...], _Group], raw_name: str, thickness: 
     group = groups.get(key) or _Group(raw_name, thickness, length, width, (), ())
     sheets = group.sheets if sheet in group.sheets else group.sheets + (sheet,)
     tapes = group.tapes
+    incomplete = group.incomplete
     if part is not None and part.edges:
         tapes = tuple(_add_tapes(dict(group.tapes), part).items())
-    groups[key] = _Group(group.raw_name, thickness, length, width, sheets, tapes)
+    if part is not None and part.error_edges:
+        incomplete += part.quantity
+    groups[key] = _Group(group.raw_name, thickness, length, width, sheets, tapes, incomplete)
 
 
 def _resolve_part_material(part: LjdPart) -> Tuple[str, Optional[float]]:
@@ -361,41 +437,79 @@ def _resolve_part_material(part: LjdPart) -> Tuple[str, Optional[float]]:
     return material, thickness
 
 
-def summarise_ljd_job(ljd_paths: Iterable[str]) -> Tuple[Optional[List[Dict[str, Any]]], List[str]]:
+def _add_file_parts(groups: Dict[Tuple[Any, ...], _Group], sheet_file: LjdSheetFile,
+                    warnings: List[str]) -> Set[str]:
+    """Add one parsed ``.ljd`` file to ``groups``; return the sheet keys it used."""
+    name = os.path.basename(sheet_file.path)
+    used: Set[str] = set()
+    for part in sheet_file.parts:
+        material, thickness = _resolve_part_material(part)
+        if not material:
+            warnings.append(f"{name}: part has no Material and no SheetName; skipped.")
+            continue
+        for side, value in part.error_edges:
+            warnings.append(f'{name}: edge {side} has error value "{value}"; not counted.')
+        if part.quantity_raw and str(part.quantity) != part.quantity_raw.strip():
+            warnings.append(f'{name}: Quantity "{part.quantity_raw}" is not a whole number; used {part.quantity}.')
+        sheet = sheet_key(part.sheet_name) if part.sheet_name else f"FILE:{sheet_file.path.lower()}"
+        used.add(sheet)
+        _add_sheet(groups, material, thickness, sheet_file.plate_length, sheet_file.plate_width, sheet, part)
+    return used
+
+
+def _sheet_count_mismatch(ljd_sheets: Dict[str, Set[str]], nc_paths: Iterable[str]) -> Optional[str]:
+    """Reason text if a material set has a different sheet count in .ljd and .nc."""
+    nc_counts: Dict[str, int] = {}
+    for path in {os.path.basename(p).lower(): p for p in nc_paths}.values():
+        if not is_extra_side_path(path):
+            nc_counts[material_set(path)] = nc_counts.get(material_set(path), 0) + 1
+    problems = [
+        f"{name}: {len(ljd_sheets.get(name, ()))} .ljd sheets, {nc_counts.get(name, 0)} .nc sheets"
+        for name in sorted(set(ljd_sheets) | set(nc_counts))
+        if len(ljd_sheets.get(name, ())) != nc_counts.get(name, 0)
+    ]
+    return "sheet count does not match the .nc files (" + "; ".join(problems) + ")" if problems else None
+
+
+def _not_used(warnings: List[str], reason: str) -> Tuple[None, List[str]]:
+    logger.warning(".ljd materials not used, trying the next source: %s", reason)
+    return None, warnings + [f".ljd materials not used: {reason}"]
+
+
+def summarise_ljd_job(
+    ljd_paths: Iterable[str], nc_paths: Optional[Iterable[str]] = None,
+) -> Tuple[Optional[List[Dict[str, Any]]], List[str]]:
     """Build the ``materials[]`` list from a job's ``.ljd`` files.
 
     - Group by (normalised material, thickness, plate length, plate width),
       first-seen order.
     - Sheets = distinct ``SheetName`` per group, ``_Flip`` / ``_NotNested``
       removed (a part with no ``SheetName`` counts its file as the sheet).
-    - ``edge_tapes`` only when edge fields are filled.
-    - A file that cannot be parsed is skipped with a warning.
+    - ``edge_tapes`` only when edge fields are filled; ``edges_incomplete``
+      only when some pieces have an error edge value.
+    - Any file that cannot be parsed: ``None`` (the job uses the next source).
+    - ``nc_paths`` given: per material set (file name without ``_NNNN``), the
+      distinct ``.ljd`` sheets must equal the non-Flip, non-NotNested ``.nc``
+      files, else ``None``.
 
     Returns ``(materials or None, warnings)``.
     """
     warnings: List[str] = []
     groups: Dict[Tuple[Any, ...], _Group] = {}
+    sheets_per_set: Dict[str, Set[str]] = {}
     for path in ljd_paths:
-        name = os.path.basename(path)
         try:
             sheet_file = parse_ljd_file(path)
-        except LjdParseError as exc:
-            logger.warning("Skipping unreadable .ljd file: %s", exc)
-            warnings.append(str(exc))
-            continue
-        for part in sheet_file.parts:
-            material, thickness = _resolve_part_material(part)
-            if not material:
-                warnings.append(f"{name}: part has no Material and no SheetName; skipped.")
-                continue
-            for side, value in part.error_edges:
-                warnings.append(f'{name}: edge {side} has error value "{value}"; not counted.')
-            if part.quantity_raw and str(part.quantity) != part.quantity_raw.strip():
-                warnings.append(f'{name}: Quantity "{part.quantity_raw}" is not a whole number; used {part.quantity}.')
-            sheet = sheet_key(part.sheet_name) if part.sheet_name else f"FILE:{path.lower()}"
-            _add_sheet(groups, material, thickness, sheet_file.plate_length, sheet_file.plate_width, sheet, part)
+        except Exception as exc:  # noqa: BLE001 - parse_ljd_file raises LjdParseError; belt and braces
+            return _not_used(warnings, f"unreadable .ljd file: {exc}")
+        used = _add_file_parts(groups, sheet_file, warnings)
+        sheets_per_set.setdefault(material_set(path), set()).update(used)
     if not groups:
         return None, warnings
+    if nc_paths is not None:
+        mismatch = _sheet_count_mismatch(sheets_per_set, nc_paths)
+        if mismatch:
+            return _not_used(warnings, mismatch)
     return [_material_row(g) for g in groups.values()], warnings
 
 
@@ -406,7 +520,7 @@ def summarise_pics_job(pics_paths: Iterable[str]) -> Tuple[Optional[List[Dict[st
     for path in pics_paths:
         try:
             sheets = parse_pics_file(path)
-        except LjdParseError as exc:
+        except Exception as exc:  # noqa: BLE001 - parse_pics_file raises LjdParseError; belt and braces
             logger.warning("Skipping unreadable _pics.xml file: %s", exc)
             warnings.append(str(exc))
             continue

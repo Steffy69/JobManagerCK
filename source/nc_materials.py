@@ -23,7 +23,9 @@ its name is skipped with a warning; if every file is skipped the job gets
 
 Source order (materials catalog Build A, 2026-12-13): CabMaster ``.ljd``
 label files in the job folder first (``ljd_materials``), then the job's
-``_pics.xml``, then the ``.nc`` headers above. ``_Flip`` / ``_NotNested``
+``_pics.xml``, then the ``.nc`` headers above. The ``.ljd`` result is used
+only if every ``.ljd`` parses and its sheet count per material set matches
+the ``.nc`` sheet files; else the next source is used (reason logged). ``_Flip`` / ``_NotNested``
 ``.nc`` files are the other side of a sheet and never add a sheet. Every
 material line carries ``raw_name``: the ``.ljd`` ``Material`` text, the
 CadCode header description, or the code token of the file name.
@@ -333,11 +335,15 @@ def _unique_sheet_paths(nc_paths: Iterable[str]) -> List[str]:
 
 
 def _summarise_label_files(nc_paths: List[str]) -> Tuple[Optional[List[Dict[str, Any]]], List[str]]:
-    """Materials from the job's ``.ljd`` files, else its ``_pics.xml``."""
+    """Materials from the job's ``.ljd`` files, else its ``_pics.xml``.
+
+    The ``.ljd`` result is used only when every ``.ljd`` file parses and each
+    material set has as many ``.ljd`` sheets as ``nc_paths`` (sheet files).
+    """
     ljd_paths, pics_paths = find_label_files(nc_paths)
     warnings: List[str] = []
     if ljd_paths:
-        materials, ljd_warnings = summarise_ljd_job(ljd_paths)
+        materials, ljd_warnings = summarise_ljd_job(ljd_paths, nc_paths)
         warnings.extend(ljd_warnings)
         if materials is not None:
             return materials, warnings

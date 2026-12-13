@@ -295,11 +295,12 @@ def test_summary_bad_quantity_counts_as_one_with_warning(tmp_path):
     assert any("Quantity" in w for w in warnings)
 
 
-def test_summary_skips_bad_file_with_warning(tmp_path):
+def test_summary_bad_file_drops_ljd_result_with_warning(tmp_path):
+    # Review fix 2026-12-13: a partial .ljd result would send too few sheets.
     good = _write(tmp_path, "good.ljd", _ljd(_part("M_001", material="M")))
     bad = _write(tmp_path, "bad.ljd", "<LabelJobData>")
     materials, warnings = summarise_ljd_job([good, bad])
-    assert materials[0]["sheets"] == 1
+    assert materials is None
     assert len(warnings) == 1 and "bad.ljd" in warnings[0]
 
 

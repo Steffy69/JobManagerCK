@@ -15,17 +15,29 @@ Event shape (ingest contract, see the Phase E build plan):
 
 Material line: {code, description, sheets, thickness_mm, width_mm,
 length_mm} plus the optional keys ``raw_name`` (material name as written
-in the job files) and ``edge_tapes`` (list of {raw_name, edges,
-length_mm|null}, only when the job's label files name edge tapes).
-The optional keys keep events queued by older versions valid.
+in the job files), ``edge_tapes`` (list of {raw_name, edges,
+length_mm|null}, only when the job's label files name edge tapes) and
+``edges_incomplete`` (int >= 0: pieces with an edge whose tape name is a
+CabMaster error value such as ``#ERR!``; their tape is not in
+``edge_tapes``). The optional keys keep events queued by older versions valid.
+
+Server limits (CK OPS ``schemas/ingest.py``) are applied when an event is
+built: ``raw_name`` (material and edge tape) is cut to
+``MAX_RAW_NAME_CHARS``; more than ``MAX_EDGE_TAPES_PER_MATERIAL`` edge tapes
+keeps the longest ones (``length_mm``; null counts as shortest), in their
+first order, with a log warning. ``validate_event`` rejects lines over the
+limits, so a hand-made event cannot get a 422 for the whole batch.
 """
 
 from __future__ import annotations
 
+import logging
 import ntpath
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 JOBS_ROOT = r"S:\Jobs"
 PRINTED_SEGMENT = "printed"
@@ -58,9 +70,12 @@ MATERIAL_KEYS: frozenset[str] = frozenset({
     "width_mm",
     "length_mm",
 })
-OPTIONAL_MATERIAL_KEYS: frozenset[str] = frozenset({"raw_name", "edge_tapes"})
+OPTIONAL_MATERIAL_KEYS: frozenset[str] = frozenset({"raw_name", "edge_tapes", "edges_incomplete"})
 EDGE_TAPE_KEYS: frozenset[str] = frozenset({"raw_name", "edges", "length_mm"})
 _MATERIAL_DIMENSION_KEYS = ("thickness_mm", "width_mm", "length_mm")
+# CK OPS server limits (backend/app/schemas/ingest.py).
+MAX_RAW_NAME_CHARS = 200
+MAX_EDGE_TAPES_PER_MATERIAL = 50
 
 # Fixed namespace so a (ref, stage) pair always gives the same event_id.
 # A replay after a lost stage record is then a server-side "duplicate".
@@ -135,14 +150,41 @@ def build_event(
     return event
 
 
+def _cut_raw_name(item: dict[str, Any]) -> dict[str, Any]:
+    """Copy of ``item`` with a string ``raw_name`` cut to ``MAX_RAW_NAME_CHARS``."""
+    raw_name = item.get("raw_name")
+    if isinstance(raw_name, str) and len(raw_name) > MAX_RAW_NAME_CHARS:
+        return {**item, "raw_name": raw_name[:MAX_RAW_NAME_CHARS]}
+    return dict(item)
+
+
+def _tape_length_rank(tape: Any) -> float:
+    length = tape.get("length_mm") if isinstance(tape, dict) else None
+    return float(length) if _is_number(length) else -1.0
+
+
+def _cap_edge_tapes(tapes: list[Any]) -> list[Any]:
+    """At most ``MAX_EDGE_TAPES_PER_MATERIAL`` tapes: the longest, first order kept."""
+    if len(tapes) <= MAX_EDGE_TAPES_PER_MATERIAL:
+        return tapes
+    ranked = sorted(range(len(tapes)), key=lambda i: (-_tape_length_rank(tapes[i]), i))
+    keep = set(ranked[:MAX_EDGE_TAPES_PER_MATERIAL])
+    logger.warning(
+        "CK OPS material has %d edge tapes; kept the %d longest",
+        len(tapes), MAX_EDGE_TAPES_PER_MATERIAL,
+    )
+    return [tape for index, tape in enumerate(tapes) if index in keep]
+
+
 def _copy_material(material: Any) -> Any:
-    """Copy one material line, edge tape dicts included (bad input is kept for validation)."""
+    """Copy one material line with the server limits applied (bad input is kept for validation)."""
     if not isinstance(material, dict):
         return material
-    copy = dict(material)
+    copy = _cut_raw_name(material)
     tapes = copy.get("edge_tapes")
     if isinstance(tapes, list):
-        copy["edge_tapes"] = [dict(t) if isinstance(t, dict) else t for t in tapes]
+        copied = [_cut_raw_name(t) if isinstance(t, dict) else t for t in tapes]
+        copy["edge_tapes"] = _cap_edge_tapes(copied)
     return copy
 
 
@@ -190,10 +232,14 @@ def _validate_material(index: int, material: Any) -> list[str]:
             errors.append(f"{prefix}.{key} must be a positive number or null")
     if "raw_name" in material:
         raw_name = material["raw_name"]
-        if not isinstance(raw_name, str) or not raw_name:
-            errors.append(f"{prefix}.raw_name must be a non-empty string")
+        if not isinstance(raw_name, str) or not raw_name or len(raw_name) > MAX_RAW_NAME_CHARS:
+            errors.append(f"{prefix}.raw_name must be a non-empty string of at most {MAX_RAW_NAME_CHARS} chars")
     if "edge_tapes" in material:
         errors.extend(_validate_edge_tapes(prefix, material["edge_tapes"]))
+    if "edges_incomplete" in material:
+        incomplete = material["edges_incomplete"]
+        if not isinstance(incomplete, int) or isinstance(incomplete, bool) or incomplete < 0:
+            errors.append(f"{prefix}.edges_incomplete must be an integer >= 0")
     return errors
 
 
@@ -204,11 +250,12 @@ def _validate_edge_tape(prefix: str, tape: Any) -> list[str]:
     if set(tape) != EDGE_TAPE_KEYS:
         errors.append(f"{prefix} must have keys {sorted(EDGE_TAPE_KEYS)}")
     raw_name = tape.get("raw_name")
-    if not isinstance(raw_name, str) or not raw_name:
-        errors.append(f"{prefix}.raw_name must be a non-empty string")
+    if not isinstance(raw_name, str) or not raw_name.strip() or len(raw_name) > MAX_RAW_NAME_CHARS:
+        errors.append(f"{prefix}.raw_name must be a non-blank string of at most {MAX_RAW_NAME_CHARS} chars")
     edges = tape.get("edges")
-    if not isinstance(edges, int) or isinstance(edges, bool) or edges < 1:
-        errors.append(f"{prefix}.edges must be an integer >= 1")
+    # Server rule: ge=0 (CK OPS IngestEdgeTape.edges).
+    if not isinstance(edges, int) or isinstance(edges, bool) or edges < 0:
+        errors.append(f"{prefix}.edges must be an integer >= 0")
     length = tape.get("length_mm")
     if length is not None and (not _is_number(length) or length <= 0):
         errors.append(f"{prefix}.length_mm must be a positive number or null")
@@ -219,6 +266,8 @@ def _validate_edge_tapes(prefix: str, tapes: Any) -> list[str]:
     if not isinstance(tapes, list):
         return [f"{prefix}.edge_tapes must be a list"]
     errors: list[str] = []
+    if len(tapes) > MAX_EDGE_TAPES_PER_MATERIAL:
+        errors.append(f"{prefix}.edge_tapes must have at most {MAX_EDGE_TAPES_PER_MATERIAL} items")
     for index, tape in enumerate(tapes):
         errors.extend(_validate_edge_tape(f"{prefix}.edge_tapes[{index}]", tape))
     return errors
