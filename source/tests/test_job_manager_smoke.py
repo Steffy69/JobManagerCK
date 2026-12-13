@@ -487,3 +487,46 @@ def test_minimised_restore_does_not_restart_polls_while_busy(
     assert window._refresh_timer.isActive() is False  # busy still wins
     window._set_ui_busy(False)
     assert window._refresh_timer.isActive() is True
+
+
+# ---------------------------------------------------------------------------
+# Double-click opens the folder with the "explore" verb only
+# ---------------------------------------------------------------------------
+
+
+def _select_job(window, name):
+    root = window.jobTreeWidget.topLevelItem(0)
+    for i in range(root.childCount()):
+        item = root.child(i)
+        if item.data(0, Qt.UserRole).name == name:
+            window.jobTreeWidget.setCurrentItem(item)
+            return
+    raise AssertionError(f"job {name} not in tree")
+
+
+def test_open_job_folder_uses_explore_verb(job_manager_window, monkeypatch):
+    import os
+
+    calls = []
+    monkeypatch.setattr(os, "startfile", lambda *a: calls.append(a), raising=False)
+    _select_job(job_manager_window, "Active CO Job")
+
+    job_manager_window._open_job_folder()
+
+    assert calls == [("/fake/Active CO Job", "explore")]
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "startfile"), reason="Windows only")
+def test_explore_verb_does_not_run_a_script(tmp_path) -> None:
+    """A file planted with the job's name must not run on double-click."""
+    import os
+    import time
+
+    marker = tmp_path / "ran.txt"
+    script = tmp_path / "Smith Kitchen.cmd"
+    script.write_text(f'@echo ran> "{marker}"\r\n')
+
+    with pytest.raises(OSError):
+        os.startfile(str(script), "explore")
+    time.sleep(1.0)
+    assert not marker.exists()

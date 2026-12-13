@@ -584,8 +584,11 @@ class JobManager(QMainWindow):
             return
         # No pre-stat: probing an S: path on the GUI thread hangs on a dead
         # share. startfile fails fast with the same information.
+        # "explore" only opens folders: a file swapped in under the job's
+        # name raises OSError instead of being run. Do not use explorer.exe
+        # with the path; it opens a file with its default handler.
         try:
-            os.startfile(job.path)
+            os.startfile(job.path, "explore")
         except OSError:
             self.statusbar.showMessage(f"Folder not found: {job.path}")
 
