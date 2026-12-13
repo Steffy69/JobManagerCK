@@ -35,7 +35,9 @@ caller first waits for stable label files (``find_stable_label_files``:
 names, sizes and mtimes unchanged over ``STABLE_INTERVAL_S``, at most
 ``STABLE_MAX_WAIT_S``). A file whose size changes during the read is a
 failed file, and one failed ``_pics.xml`` drops the whole ``_pics.xml``
-result, like the ``.ljd`` trust rule.
+result, like the ``.ljd`` trust rule. The ``_pics.xml`` result must also
+pass the same per-material-set sheet count check (``<set>_pics.xml`` vs
+``<set>_NNNN.nc``), so a missing ``_pics.xml`` sends the job to the ``.nc``.
 
 ``edges_incomplete`` (optional int on a material line): number of pieces
 (label quantity applied) with at least one edge whose tape name is a
@@ -471,14 +473,15 @@ def _add_file_parts(groups: Dict[Tuple[Any, ...], _Group], sheet_file: LjdSheetF
     return used
 
 
-def _sheet_count_mismatch(ljd_sheets: Dict[str, Set[str]], nc_paths: Iterable[str]) -> Optional[str]:
-    """Reason text if a material set has a different sheet count in .ljd and .nc."""
+def _sheet_count_mismatch(ljd_sheets: Dict[str, Set[str]], nc_paths: Iterable[str],
+                          source: str = ".ljd") -> Optional[str]:
+    """Reason text if a material set has a different sheet count in ``source`` and .nc."""
     nc_counts: Dict[str, int] = {}
     for path in {os.path.basename(p).lower(): p for p in nc_paths}.values():
         if not is_extra_side_path(path):
             nc_counts[material_set(path)] = nc_counts.get(material_set(path), 0) + 1
     problems = [
-        f"{name}: {len(ljd_sheets.get(name, ()))} .ljd sheets, {nc_counts.get(name, 0)} .nc sheets"
+        f"{name}: {len(ljd_sheets.get(name, ()))} {source} sheets, {nc_counts.get(name, 0)} .nc sheets"
         for name in sorted(set(ljd_sheets) | set(nc_counts))
         if len(ljd_sheets.get(name, ())) != nc_counts.get(name, 0)
     ]
@@ -527,10 +530,18 @@ def summarise_ljd_job(
     return [_material_row(g) for g in groups.values()], warnings
 
 
-def summarise_pics_job(pics_paths: Iterable[str]) -> Tuple[Optional[List[Dict[str, Any]]], List[str]]:
-    """Fallback: materials from ``_pics.xml`` sheet names (no edge data)."""
+def summarise_pics_job(
+    pics_paths: Iterable[str], nc_paths: Optional[Iterable[str]] = None,
+) -> Tuple[Optional[List[Dict[str, Any]]], List[str]]:
+    """Fallback: materials from ``_pics.xml`` sheet names (no edge data).
+
+    ``nc_paths`` given: per material set, the distinct named sheets in
+    ``<set>_pics.xml`` must equal the non-Flip, non-NotNested ``.nc`` files,
+    else ``None`` (a missing ``_pics.xml`` is a mismatch).
+    """
     warnings: List[str] = []
     groups: Dict[Tuple[Any, ...], _Group] = {}
+    sheets_per_set: Dict[str, Set[str]] = {}
     for path in pics_paths:
         try:
             sheets = parse_pics_file(path)
@@ -545,8 +556,15 @@ def summarise_pics_job(pics_paths: Iterable[str]) -> Tuple[Optional[List[Dict[st
             thickness = thickness_from_name(material)
             _add_sheet(groups, material, thickness, sheet.plate_length, sheet.plate_width,
                        sheet_key(sheet.sheet_name))
+            pics_set = os.path.basename(path)[: -len(PICS_SUFFIX)].strip().lower()
+            sheets_per_set.setdefault(pics_set, set()).add(sheet_key(sheet.sheet_name))
     if not groups:
         return None, warnings
+    if nc_paths is not None:
+        mismatch = _sheet_count_mismatch(sheets_per_set, nc_paths, PICS_SUFFIX)
+        if mismatch:
+            logger.warning("_pics.xml materials not used, trying the next source: %s", mismatch)
+            return None, warnings + [f"_pics.xml materials not used: {mismatch}"]
     return [_material_row(g) for g in groups.values()], warnings
 
 

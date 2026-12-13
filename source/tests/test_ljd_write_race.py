@@ -11,10 +11,13 @@ fallback materials list for good. These tests pin the guards:
 4. A truncated ``.ljd`` is a failed file (no partial parts are used).
 5. One unreadable ``_pics.xml`` drops the whole ``_pics.xml`` result, so a
    job is never sent with the other material sets only.
+6. A ``_pics.xml`` / ``.nc`` sheet count mismatch (e.g. a missing
+   ``_pics.xml``) drops the ``_pics.xml`` result too; the job uses the ``.nc``.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 
@@ -218,3 +221,51 @@ def test_one_truncated_pics_drops_pics_result(tmp_path):
     materials, warnings = summarise_pics_job(sorted(str(p) for p in folder.glob("*_pics.xml")))
     assert materials is None
     assert any(WARM_OAK_PICS in w for w in warnings)
+
+
+# -- 6. _pics.xml sheet count must match the .nc files ---------------------------
+
+
+def _pics_only_job(tmp_path):
+    folder = _copy_job(tmp_path)
+    for ljd in folder.glob("*.ljd"):
+        ljd.unlink()
+    return folder
+
+
+def test_missing_pics_falls_back_to_nc_with_warning(tmp_path, caplog):
+    folder = _pics_only_job(tmp_path)
+    (folder / WARM_OAK_PICS).unlink()
+    with caplog.at_level(logging.WARNING, logger="ljd_materials"):
+        materials, warnings = summarise_job_materials(_nc_paths(folder))
+    # .nc headers, not the Carcase-only _pics.xml result.
+    assert [(m["code"], m["sheets"]) for m in materials] == [("CARCASE", 1), ("OAK", 2)]
+    assert any("_pics.xml materials not used" in w
+               and "bondlauva_16mm_matt_doors_warm_oak: 0 _pics.xml sheets, 2 .nc sheets" in w
+               for w in warnings)
+    assert any("sheet count" in r.getMessage() for r in caplog.records)
+
+
+def test_matching_pics_counts_keep_pics_result(tmp_path):
+    folder = _pics_only_job(tmp_path)
+    materials, warnings = summarise_job_materials(_nc_paths(folder))
+    assert warnings == []
+    assert [(m["raw_name"], m["sheets"]) for m in materials] == [
+        ("16mm DSW Carcase", 1), ("16mm Warm Oak", 2)]
+
+
+def test_pics_sheet_without_nc_is_a_mismatch(tmp_path):
+    folder = _pics_only_job(tmp_path)
+    (folder / "BONDLauVa_16mm_Matt_Doors_Warm_Oak_0002.nc").unlink()
+    (folder / "BONDLauVa_16mm_Matt_Doors_Warm_Oak_0002_Flip.nc").unlink()
+    materials, warnings = summarise_job_materials(_nc_paths(folder))
+    assert [(m["code"], m["sheets"]) for m in materials] == [("CARCASE", 1), ("OAK", 1)]
+    assert any("2 _pics.xml sheets, 1 .nc sheets" in w for w in warnings)
+
+
+def test_no_nc_files_behave_as_before(tmp_path):
+    folder = _pics_only_job(tmp_path)
+    assert summarise_job_materials([]) == (None, [])
+    materials, warnings = summarise_pics_job(sorted(str(p) for p in folder.glob("*_pics.xml")))
+    assert warnings == []
+    assert [m["sheets"] for m in materials] == [1, 2]

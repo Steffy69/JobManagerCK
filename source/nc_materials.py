@@ -338,7 +338,8 @@ def _summarise_label_files(nc_paths: List[str]) -> Tuple[Optional[List[Dict[str,
     """Materials from the job's ``.ljd`` files, else its ``_pics.xml``.
 
     The ``.ljd`` result is used only when every ``.ljd`` file parses and each
-    material set has as many ``.ljd`` sheets as ``nc_paths`` (sheet files).
+    material set has as many ``.ljd`` sheets as ``nc_paths`` (sheet files);
+    the same sheet count rule applies to the ``_pics.xml`` result.
     First waits (bounded) until the label files stop changing (write race).
     """
     ljd_paths, pics_paths, stable = find_stable_label_files(nc_paths)
@@ -352,7 +353,7 @@ def _summarise_label_files(nc_paths: List[str]) -> Tuple[Optional[List[Dict[str,
         if materials is not None:
             return materials, warnings
     if pics_paths:
-        materials, pics_warnings = summarise_pics_job(pics_paths)
+        materials, pics_warnings = summarise_pics_job(pics_paths, nc_paths)
         warnings.extend(pics_warnings)
         if materials is not None:
             return materials, warnings
