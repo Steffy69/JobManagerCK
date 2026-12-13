@@ -17,11 +17,13 @@ Response                   Result
 401 / 403                  keep all, outcome ``auth_error``
 400 / 413 / 422, batch>1   keep all, outcome ``split`` (singles next cycle)
 400 / 413 / 422, single    park the event, outcome ``rejected``
+3xx (never followed)       keep all, outcome ``retry``
 408 / 429 / 5xx / network  keep all, outcome ``retry``
 =========================  ===============================================
 
 Security: the API key is sent only in the ``X-CKOPS-Key`` header. It is
-never logged, and request headers are never logged.
+never logged, and request headers are never logged. Redirects are never
+followed, so the key cannot be re-sent to another host.
 
 This runs on the sync worker thread only, never on the GUI thread.
 """
@@ -155,6 +157,7 @@ class CkopsClient:
                 json={"events": batch},
                 headers={API_KEY_HEADER: self._key},
                 timeout=REQUEST_TIMEOUT,
+                allow_redirects=False,
             )
         except Exception as exc:  # noqa: BLE001 - any transport error = retry
             # Log the exception type only: some transport errors repeat the
@@ -261,6 +264,19 @@ class CkopsClient:
                 parked=((event_id, detail),),
                 status_code=status,
                 detail=detail,
+            )
+
+        if status is not None and 300 <= status < 400:
+            # Location is not logged: it may point at an attacker's host.
+            logger.warning(
+                "CK OPS answered a redirect (HTTP %s); not followed. "
+                "Check the CK OPS URL in Settings",
+                status,
+            )
+            return SendResult(
+                outcome=OUTCOME_RETRY,
+                status_code=status,
+                detail=f"HTTP {status} redirect",
             )
 
         # 408, 429, 5xx and anything unexpected: keep and back off.

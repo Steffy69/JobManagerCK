@@ -7,7 +7,9 @@ key must never appear in the log.
 
 from __future__ import annotations
 
+import http.server
 import logging
+import threading
 
 import pytest
 
@@ -37,9 +39,17 @@ class FakeSession:
         self._responses = list(responses)
         self.calls = []
 
-    def post(self, url, json=None, headers=None, timeout=None):
+    def post(
+        self, url, json=None, headers=None, timeout=None, allow_redirects=True
+    ):
         self.calls.append(
-            {"url": url, "json": json, "headers": headers, "timeout": timeout}
+            {
+                "url": url,
+                "json": json,
+                "headers": headers,
+                "timeout": timeout,
+                "allow_redirects": allow_redirects,
+            }
         )
         item = self._responses.pop(0)
         if isinstance(item, BaseException):
@@ -75,6 +85,7 @@ def test_request_shape_url_header_timeout():
     assert call["headers"] == {"X-CKOPS-Key": KEY}
     assert call["timeout"] == (5, 10)
     assert call["json"] == {"events": [ev(1)]}
+    assert call["allow_redirects"] is False
 
 
 def test_empty_batch_makes_no_request():
@@ -275,3 +286,72 @@ def test_default_session_is_requests_session(monkeypatch):
     assert client.send([ev(1)]).outcome == ckops_client.OUTCOME_RETRY
     client.close()
     assert created == ["made", "closed"]
+
+
+# ---------------------------------------------------------------------------
+# redirects: the key must never follow a 3xx to another host
+# ---------------------------------------------------------------------------
+
+
+def _start_server(handler_cls):
+    server = http.server.HTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
+
+
+def test_redirect_is_not_followed_and_key_not_resent(caplog):
+    pytest.importorskip("requests")
+    second_hits = []
+
+    class Second(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - http.server API
+            second_hits.append(dict(self.headers))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    second = _start_server(Second)
+    target = f"http://127.0.0.1:{second.server_address[1]}/steal"
+
+    class First(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - http.server API
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(307)
+            self.send_header("Location", target)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    first = _start_server(First)
+    client = CkopsClient(f"http://127.0.0.1:{first.server_address[1]}", KEY)
+    try:
+        with caplog.at_level(logging.DEBUG):
+            result = client.send([ev(1)])
+    finally:
+        client.close()
+        first.shutdown()
+        second.shutdown()
+
+    assert second_hits == []
+    assert result.outcome == ckops_client.OUTCOME_RETRY
+    assert result.status_code == 307
+    assert not result.remove_ids and not result.parked
+    assert "redirect" in caplog.text
+    assert KEY not in caplog.text
+    assert "/steal" not in caplog.text
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_3xx_keeps_all_and_logs_redirect(status, caplog):
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(status)))
+    with caplog.at_level(logging.WARNING):
+        result = client.send([ev(1), ev(2)])
+    assert result.outcome == ckops_client.OUTCOME_RETRY
+    assert result.status_code == status
+    assert not result.remove_ids and not result.parked
+    assert "redirect" in caplog.text
