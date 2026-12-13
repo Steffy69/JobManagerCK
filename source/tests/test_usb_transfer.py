@@ -155,3 +155,103 @@ def test_case_variant_names_hard_stop(_qapp, tmp_path) -> None:
     assert success is False
     assert "Smith_0001.nc" in message and "smith_0001.NC" in message
     assert list(target.iterdir()) == []
+
+
+# ---------------------------------------------------------------------------
+# 8.3 short-name aliases and the after-copy check
+# ---------------------------------------------------------------------------
+
+
+def _short_name(path) -> str | None:
+    """Windows 8.3 short name of *path*, or None when the volume has none."""
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(512)
+    if not ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, 512):
+        return None
+    short = os.path.basename(buf.value)
+    return short if short != os.path.basename(str(path)) else None
+
+
+def test_short_name_source_refused_before_copy(_qapp, tmp_path) -> None:
+    nc = _make_nc(tmp_path, ["a/Smith_Kitchen_Long.nc", "b/SMITH_~1.NC"])
+
+    target, finished = _run(tmp_path, nc)
+
+    success, message = finished[0]
+    assert success is False
+    assert "SMITH_~1.NC" in message
+    assert "short name" in message
+    assert list(target.iterdir()) == []
+
+
+def test_later_copy_overwriting_earlier_one_reports_failure(
+    _qapp, tmp_path, monkeypatch
+) -> None:
+    import shutil
+
+    import usb_transfer
+
+    nc = _make_nc(tmp_path, ["one.nc", "two.nc"])
+    real_copy2 = shutil.copy2
+
+    def aliasing_copy2(src, dst):
+        # The second copy lands on the first file, as an 8.3 alias does.
+        if os.path.basename(str(dst)) == "two.nc":
+            dst = os.path.join(os.path.dirname(str(dst)), "one.nc")
+        return real_copy2(src, dst)
+
+    monkeypatch.setattr(usb_transfer.shutil, "copy2", aliasing_copy2)
+
+    target, finished = _run(tmp_path, nc)
+
+    success, message = finished[0]
+    assert success is False
+    assert "one.nc" in message and "two.nc" in message
+
+
+@pytest.mark.skipif(os.name != "nt", reason="8.3 names are a Windows feature")
+def test_real_short_name_alias_is_not_reported_as_success(
+    _qapp, tmp_path
+) -> None:
+    probe = tmp_path / "usb" / "Smith_Kitchen_Long.nc"
+    probe.parent.mkdir()
+    probe.write_text("probe")
+    alias = _short_name(probe)
+    probe.unlink()
+    if alias is None:
+        pytest.skip("this volume makes no 8.3 short names")
+    nc = _make_nc(tmp_path, ["a/Smith_Kitchen_Long.nc", f"b/{alias}"])
+
+    target, finished = _run(tmp_path, nc)
+
+    success, message = finished[0]
+    assert success is False
+    assert "Copied 2 NC files" not in message
+
+
+def test_verify_copies_finds_a_real_alias_overwrite(tmp_path) -> None:
+    """Without the name check, the after-copy check alone catches it."""
+    import shutil
+
+    from transfer_common import verify_copies
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "Smith_Kitchen_Long.nc").write_text("real")
+    (src / "planted.nc").write_text("planted")
+    target = tmp_path / "usb"
+    target.mkdir()
+    real_dest = target / "Smith_Kitchen_Long.nc"
+    shutil.copy2(src / "Smith_Kitchen_Long.nc", real_dest)
+    alias = _short_name(real_dest) if os.name == "nt" else None
+    if alias is None:
+        pytest.skip("this volume makes no 8.3 short names")
+    shutil.copy2(src / "planted.nc", target / alias)
+
+    bad = verify_copies([
+        (str(src / "Smith_Kitchen_Long.nc"), str(real_dest)),
+        (str(src / "planted.nc"), str(target / alias)),
+    ])
+
+    assert sorted(bad) == sorted([str(real_dest), str(target / alias)])

@@ -190,3 +190,61 @@ def test_identical_same_name_mdb_files_pass(_qapp, tmp_path) -> None:
 
     assert finished[0][0] is True
     assert (dest / "Label Data" / "Labels.mdb").read_text() == "same"
+
+
+# ---------------------------------------------------------------------------
+# 8.3 short-name aliases and the after-copy check
+# ---------------------------------------------------------------------------
+
+
+def test_short_name_mdb_refused_before_any_change(_qapp, tmp_path) -> None:
+    mdb = (
+        _write(tmp_path, "a/Labels_Long_Name.mdb", "one"),
+        _write(tmp_path, "b/LABELS~1.MDB", "two"),
+    )
+    label_dir = tmp_path / "CADCode" / "Label Data"
+    label_dir.mkdir(parents=True)
+    (label_dir / "old.mdb").write_text("precious")
+
+    dest, finished = _run(tmp_path, mdb, ())
+
+    success, message = finished[0]
+    assert success is False
+    assert "LABELS~1.MDB" in message and "short name" in message
+    assert sorted(p.name for p in label_dir.iterdir()) == ["old.mdb"]
+
+
+def test_short_name_wmf_refused(_qapp, tmp_path) -> None:
+    mdb = (_write(tmp_path, "a.mdb", "mdb"),)
+    wmf = (_write(tmp_path, "P1~2.wmf", "img"),)
+
+    dest, finished = _run(tmp_path, mdb, wmf)
+
+    success, message = finished[0]
+    assert success is False
+    assert "P1~2.wmf" in message
+
+
+def test_pix_overwrite_by_later_copy_reports_failure(
+    _qapp, tmp_path, monkeypatch
+) -> None:
+    import shutil
+
+    import file_transfer
+
+    mdb = (_write(tmp_path, "a.mdb", "mdb"),)
+    wmf = (_write(tmp_path, "P1.wmf", "one"), _write(tmp_path, "P2.wmf", "two"))
+    real_copy2 = shutil.copy2
+
+    def aliasing_copy2(src, dst):
+        if os.path.basename(str(dst)) == "P2.wmf":
+            dst = os.path.join(os.path.dirname(str(dst)), "P1.wmf")
+        return real_copy2(src, dst)
+
+    monkeypatch.setattr(file_transfer.shutil, "copy2", aliasing_copy2)
+
+    dest, finished = _run(tmp_path, mdb, wmf)
+
+    success, message = finished[0]
+    assert success is False
+    assert "P1.wmf" in message and "P2.wmf" in message

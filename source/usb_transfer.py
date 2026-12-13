@@ -9,9 +9,12 @@ from pathlib import Path
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from transfer_common import (
+    SHORT_NAME_MESSAGE,
     describe_duplicates,
     describe_failure,
     find_duplicate_basenames,
+    find_short_name_aliases,
+    verify_copies,
 )
 
 logger = logging.getLogger(__name__)
@@ -103,6 +106,15 @@ class USBTransferThread(QThread):
                 )
                 return
 
+            aliases = find_short_name_aliases(self._nc_files)
+            if aliases:
+                self.finished.emit(
+                    False,
+                    "Cannot copy — " + SHORT_NAME_MESSAGE + "\n\n"
+                    + "\n".join(aliases),
+                )
+                return
+
             space_error = self._check_free_space()
             if space_error is not None:
                 self.finished.emit(False, space_error)
@@ -111,29 +123,41 @@ class USBTransferThread(QThread):
             total = len(self._nc_files)
             logger.info("Copying %d NC files to %s", total, self._target)
 
-            copied = 0
+            copied: list[tuple[str, str]] = []
             failures: list[str] = []
             for index, src in enumerate(self._nc_files, start=1):
                 if self.isInterruptionRequested():
                     self.finished.emit(
                         False,
-                        f"Cancelled — copied {copied} of {total} NC files "
+                        f"Cancelled — copied {len(copied)} of {total} NC files "
                         f"to {self._target}.",
                     )
                     return
                 name = Path(src).name
                 self.progress.emit(f"Copying file {index} of {total}: {name}")
                 try:
-                    shutil.copy2(src, self._target / name)
-                    copied += 1
+                    dest = self._target / name
+                    shutil.copy2(src, dest)
+                    copied.append((src, str(dest)))
                 except Exception as exc:  # noqa: BLE001 - collected per file
                     logger.exception("Failed to copy %s", src)
                     failures.append(f"{name}: {describe_failure(exc)}")
 
+            # After the whole loop: a later copy can overwrite an earlier one.
+            mismatched = verify_copies(copied)
+            if mismatched:
+                failures.extend(
+                    f"{Path(dest).name}: the copy on the USB drive does not "
+                    "match the file on S: (check the file names, then copy "
+                    "again)"
+                    for dest in mismatched
+                )
+
             if failures:
                 self.finished.emit(
                     False,
-                    f"Copied {copied} of {total} NC files to {self._target}. "
+                    f"Copied {len(copied) - len(mismatched)} of {total} NC "
+                    f"files to {self._target}. "
                     f"{len(failures)} failed:\n" + "\n".join(failures),
                 )
                 return

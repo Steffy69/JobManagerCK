@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import filecmp
 import os
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -102,6 +103,54 @@ def find_conflicting_basenames(paths: tuple[str, ...]) -> dict[str, list[str]]:
         if not same:
             conflicts[name] = group
     return conflicts
+
+
+# "~" + digit is how Windows writes an 8.3 short name (SMITH_~1.NC).
+_SHORT_NAME = re.compile(r"~[0-9]")
+
+SHORT_NAME_MESSAGE = (
+    "File name looks like a Windows short name; rename it on S: first. "
+    "On the target drive it could open a different file:"
+)
+
+
+def find_short_name_aliases(paths: tuple[str, ...]) -> list[str]:
+    """Return the paths whose basename looks like an 8.3 short name.
+
+    On FAT32 (and NTFS with 8.3 names on) ``SMITH_~1.NC`` opens the file
+    that was written as ``Smith_Kitchen_Long.nc``, so a flat copy of both
+    silently overwrites one with the other. The case-insensitive duplicate
+    check cannot see this.
+    """
+    return [p for p in paths if _SHORT_NAME.search(Path(p).name)]
+
+
+def verify_copies(pairs: list[tuple[str, str]]) -> list[str]:
+    """Return the destinations that are not a true copy of their source.
+
+    Run it after ALL copies of a transfer, so a later copy that overwrote an
+    earlier destination (a short-name alias) is found. A destination fails
+    when its folder does not list its name (it opened a different file) or
+    its bytes differ from the source. A read error counts as a failure.
+    """
+    filecmp.clear_cache()  # copy2 keeps mtimes, so a cached verdict could be stale
+    listings: dict[str, set[str]] = {}
+    bad: list[str] = []
+    for src, dest in pairs:
+        folder, name = os.path.split(str(dest))
+        try:
+            if folder not in listings:
+                listings[folder] = {
+                    entry.name.casefold() for entry in os.scandir(folder)
+                }
+            same = name.casefold() in listings[folder] and filecmp.cmp(
+                src, dest, shallow=False
+            )
+        except OSError:
+            same = False
+        if not same:
+            bad.append(str(dest))
+    return bad
 
 
 def describe_duplicates(duplicates: dict[str, list[str]]) -> str:

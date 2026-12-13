@@ -25,10 +25,13 @@ from pathlib import Path
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from transfer_common import (
+    SHORT_NAME_MESSAGE,
     describe_duplicates,
     describe_failure,
     files_identical,
     find_conflicting_basenames,
+    find_short_name_aliases,
+    verify_copies,
 )
 
 logger = logging.getLogger(__name__)
@@ -111,7 +114,7 @@ class FileTransferThread(QThread):
 
     def _copy_pix_files(self, pix_dir: Path) -> tuple[int, int, list[str]]:
         """Merge .wmf images into Pix. Returns (copied, skipped, failures)."""
-        copied = 0
+        copied: list[tuple[str, str]] = []
         skipped = 0
         failures: list[str] = []
         total = len(self._wmf_files)
@@ -128,11 +131,20 @@ class FileTransferThread(QThread):
             )
             try:
                 shutil.copy2(src, dest)
-                copied += 1
+                copied.append((src, str(dest)))
             except Exception as exc:  # noqa: BLE001 - collected per file
                 logger.exception("Failed to copy %s", src)
                 failures.append(f"{Path(src).name}: {describe_failure(exc)}")
-        return copied, skipped, failures
+        # After the whole loop: a later copy can overwrite an earlier one.
+        # Skipped (unchanged) images are not re-read; the short-name check
+        # already stops the only way a copy could land on one of them.
+        mismatched = verify_copies(copied)
+        failures.extend(
+            f"{Path(dest).name}: the copy in Pix does not match the file "
+            "on S: (check the file names, then transfer again)"
+            for dest in mismatched
+        )
+        return len(copied) - len(mismatched), skipped, failures
 
     # ------------------------------------------------------------------
     # Thread entry point
@@ -158,6 +170,17 @@ class FileTransferThread(QThread):
                     "and would overwrite each other. Nothing was changed."
                     "\nRename or remove these on the S: drive first:\n\n"
                     + describe_duplicates(conflicts),
+                )
+                return
+
+            aliases = find_short_name_aliases(
+                (*self._mdb_files, *self._wmf_files)
+            )
+            if aliases:
+                self.finished.emit(
+                    False,
+                    "Cannot transfer — " + SHORT_NAME_MESSAGE
+                    + " Nothing was changed.\n\n" + "\n".join(aliases),
                 )
                 return
 
