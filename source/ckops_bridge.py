@@ -186,7 +186,7 @@ class CkopsBridge:
 
     def on_jobs_scanned(self, jobs: Iterable[Any]) -> None:
         """files_ready rule: active job, at least one .nc, a ref, and the
-        same .nc set on two scans in a row."""
+        same .nc + .ljd set on two scans in a row."""
         if self._shut_down:
             return
         try:
@@ -227,7 +227,9 @@ class CkopsBridge:
             nc_files = tuple(job.files.nc_files)
             if not nc_files:
                 continue
-            nc_set = frozenset(p.lower() for p in nc_files)
+            # .ljd names too: CabMaster / the S: copy can add them after the .nc files.
+            ljd_files = tuple(job.files.ljd_files)
+            nc_set = frozenset(p.lower() for p in nc_files + ljd_files)
             current[ref] = nc_set
             if self._last_nc.get(ref) == nc_set:
                 self._submit(STAGE_FILES_READY, ref, job, nc_paths=nc_files)

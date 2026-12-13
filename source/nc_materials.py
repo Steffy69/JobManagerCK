@@ -42,7 +42,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from ljd_materials import find_label_files, summarise_ljd_job, summarise_pics_job
+from ljd_materials import find_stable_label_files, summarise_ljd_job, summarise_pics_job
 from material_resolver import normalise_material, resolve_code, resolve_material
 
 logger = logging.getLogger(__name__)
@@ -339,9 +339,13 @@ def _summarise_label_files(nc_paths: List[str]) -> Tuple[Optional[List[Dict[str,
 
     The ``.ljd`` result is used only when every ``.ljd`` file parses and each
     material set has as many ``.ljd`` sheets as ``nc_paths`` (sheet files).
+    First waits (bounded) until the label files stop changing (write race).
     """
-    ljd_paths, pics_paths = find_label_files(nc_paths)
+    ljd_paths, pics_paths, stable = find_stable_label_files(nc_paths)
     warnings: List[str] = []
+    if not stable:
+        logger.warning("Label files still changing after the wait; reading them anyway")
+        warnings.append("label files still changing after the wait; read anyway")
     if ljd_paths:
         materials, ljd_warnings = summarise_ljd_job(ljd_paths, nc_paths)
         warnings.extend(ljd_warnings)

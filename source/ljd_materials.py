@@ -30,6 +30,13 @@ material set (file name without ``_NNNN``) does not match its ``.nc``
 sheet files. The caller then uses the next source (``_pics.xml``, then the
 ``.nc`` files), so a job is never sent with too few sheets.
 
+Write race (fix, 2026-12-13): files_ready is sent once per job, so the
+caller first waits for stable label files (``find_stable_label_files``:
+names, sizes and mtimes unchanged over ``STABLE_INTERVAL_S``, at most
+``STABLE_MAX_WAIT_S``). A file whose size changes during the read is a
+failed file, and one failed ``_pics.xml`` drops the whole ``_pics.xml``
+result, like the ``.ljd`` trust rule.
+
 ``edges_incomplete`` (optional int on a material line): number of pieces
 (label quantity applied) with at least one edge whose tape name is a
 CabMaster error value such as ``#ERR!``. Those edges are missing from
@@ -42,6 +49,7 @@ import logging
 import math
 import os
 import re
+import time
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -71,6 +79,10 @@ _EDGING_CODE_RE = re.compile(r"^(?:(\d)L)?(?:(\d)S)?$", re.IGNORECASE)
 # CabMaster writes spreadsheet-style errors ("#ERR!") into some edge fields.
 _ERROR_VALUE_RE = re.compile(r"^#.*[!?]$")
 EDGE_LENGTH_DECIMALS = 1
+# Label files are stable when nothing changed over one interval (write race).
+STABLE_INTERVAL_S = 1.0
+# Longest wait for stable label files; the files are then read anyway.
+STABLE_MAX_WAIT_S = 5.0
 
 
 class LjdParseError(Exception):
@@ -194,6 +206,8 @@ def _read_capped(path: str) -> bytes:
         raise LjdParseError(f"Cannot open file: {exc}", path) from exc
     if len(data) > MAX_LABEL_FILE_BYTES:
         raise LjdParseError(f"File too large (over {MAX_LABEL_FILE_BYTES} bytes)", path)
+    if len(data) != size:
+        raise LjdParseError(f"File changed while reading ({size} -> {len(data)} bytes)", path)
     return data
 
 
@@ -521,9 +535,9 @@ def summarise_pics_job(pics_paths: Iterable[str]) -> Tuple[Optional[List[Dict[st
         try:
             sheets = parse_pics_file(path)
         except Exception as exc:  # noqa: BLE001 - parse_pics_file raises LjdParseError; belt and braces
-            logger.warning("Skipping unreadable _pics.xml file: %s", exc)
-            warnings.append(str(exc))
-            continue
+            # The other files alone would send too few sheets.
+            logger.warning("_pics.xml materials not used, unreadable file: %s", exc)
+            return None, warnings + [str(exc)]
         for sheet in sheets:
             material = material_from_sheet_name(sheet.sheet_name)
             if not material:
@@ -563,3 +577,42 @@ def find_label_files(nc_paths: Iterable[str]) -> Tuple[Tuple[str, ...], Tuple[st
             elif lower.endswith(PICS_SUFFIX):
                 pics.append(entry.path)
     return tuple(ljd), tuple(pics)
+
+
+def _label_files_state(nc_paths: Sequence[str]) -> Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[Any, ...]]:
+    """``(ljd, pics, (path, size, mtime_ns) per file)``; a file gone has ``None`` values."""
+    ljd, pics = find_label_files(nc_paths)
+    stats = []
+    for path in ljd + pics:
+        try:
+            st = os.stat(path)
+            stats.append((path, st.st_size, st.st_mtime_ns))
+        except OSError:
+            stats.append((path, None, None))
+    return ljd, pics, tuple(stats)
+
+
+def find_stable_label_files(
+    nc_paths: Iterable[str], *, interval: Optional[float] = None, max_wait: Optional[float] = None,
+    sleep=time.sleep, clock=time.monotonic,
+) -> Tuple[Tuple[str, ...], Tuple[str, ...], bool]:
+    """``find_label_files`` after the label files stop changing: ``(ljd, pics, stable)``.
+
+    Stable = the same names, sizes and mtimes before and after one
+    ``interval``. Stops after ``max_wait`` with ``stable=False``. No label
+    files: no wait. Blocks the calling (worker) thread.
+    """
+    nc_paths = list(nc_paths)
+    interval = STABLE_INTERVAL_S if interval is None else interval
+    max_wait = STABLE_MAX_WAIT_S if max_wait is None else max_wait
+    deadline = clock() + max_wait
+    state = _label_files_state(nc_paths)
+    if not state[2]:
+        return state[0], state[1], True
+    while clock() + interval <= deadline:
+        sleep(interval)
+        new_state = _label_files_state(nc_paths)
+        if new_state == state:
+            return state[0], state[1], True
+        state = new_state
+    return state[0], state[1], False
