@@ -211,3 +211,17 @@ def test_files_ready_materials_roundtrip(outbox, paths):
     )
     outbox.append(e)
     assert Outbox(**paths).pending() == [e]
+
+
+def test_materials_lost_record_sits_next_to_parked_and_survives_restart(paths):
+    import os
+
+    outbox = Outbox(**paths)
+    assert outbox.materials_lost_count() == 0
+    outbox.note_materials_lost("a/b", "HTTP 422")
+    outbox.note_materials_lost("a/c", "1 of 3 material lines failed")
+    assert outbox.materials_lost_count() == 2
+    assert os.path.dirname(outbox.materials_lost_path) == os.path.dirname(
+        paths["parked_path"]
+    )
+    assert Outbox(**paths).materials_lost_count() == 2

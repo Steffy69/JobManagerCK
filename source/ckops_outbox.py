@@ -4,6 +4,8 @@ Files (default dir ``~/.jobmanager``):
     ckops_outbox.jsonl          pending events, one JSON object per line
     ckops_parked.jsonl          events the server rejected: {event, reason, parked_at}
     ckops_outbox.corrupt.jsonl  unreadable or invalid lines, kept for a human
+    ckops_materials_lost.jsonl  jobs sent with fewer material lines than read:
+                                {jmck_ref, reason, at} (next to the parked file)
 
 Append = lock + append + flush + fsync. Remove/park = compaction via
 temp file + fsync + ``os.replace``. Construction creates no file.
@@ -18,6 +20,8 @@ Frozen interface (Phase E, U2):
     Outbox.park(event_ids, reason) -> int # number moved to the parked file
     Outbox.count() -> int                 # pending count
     Outbox.parked_count() -> int
+    Outbox.note_materials_lost(jmck_ref, reason) -> None
+    Outbox.materials_lost_count() -> int
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ logger = logging.getLogger(__name__)
 OUTBOX_PATH = os.path.join(CKOPS_DIR, "ckops_outbox.jsonl")
 PARKED_PATH = os.path.join(CKOPS_DIR, "ckops_parked.jsonl")
 CORRUPT_PATH = os.path.join(CKOPS_DIR, "ckops_outbox.corrupt.jsonl")
+MATERIALS_LOST_NAME = "ckops_materials_lost.jsonl"
 
 WARN_PENDING = 2_000
 MAX_PENDING = 20_000
@@ -88,9 +93,13 @@ class Outbox:
         self._path = path or OUTBOX_PATH
         self._parked_path = parked_path or PARKED_PATH
         self._corrupt_path = corrupt_path or CORRUPT_PATH
+        self.materials_lost_path = os.path.join(
+            os.path.dirname(self._parked_path), MATERIALS_LOST_NAME
+        )
         self._lock = threading.Lock()
         self._events: Optional[tuple[dict[str, Any], ...]] = None
         self._parked: Optional[int] = None
+        self._materials_lost: Optional[int] = None
 
     # -- loading ---------------------------------------------------------
 
@@ -215,6 +224,23 @@ class Outbox:
             if self._parked is None:
                 self._parked = self._count_lines(self._parked_path)
             return self._parked
+
+    def note_materials_lost(self, jmck_ref: str, reason: str) -> None:
+        """Record that a job went to CK OPS with fewer material lines than
+        were read, so the loss shows in the status widget."""
+        at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self._lock:
+            _append_lines(self.materials_lost_path, [
+                _dumps({"jmck_ref": jmck_ref, "reason": str(reason), "at": at})
+            ])
+            if self._materials_lost is not None:
+                self._materials_lost += 1
+
+    def materials_lost_count(self) -> int:
+        with self._lock:
+            if self._materials_lost is None:
+                self._materials_lost = self._count_lines(self.materials_lost_path)
+            return self._materials_lost
 
     @staticmethod
     def _count_lines(path: str) -> int:

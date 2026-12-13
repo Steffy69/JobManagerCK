@@ -505,6 +505,7 @@ def test_refused_materials_resent_once_without_materials(store):
     assert sent[1][0]["event_id"] == "ev-fr"
     assert outbox.count() == 0
     assert outbox.parked_count() == 0
+    assert outbox.materials_lost_count() == 1
 
 
 def test_second_refusal_parks_event(store):
@@ -518,6 +519,7 @@ def test_second_refusal_parks_event(store):
     assert len(sent) == 2
     assert outbox.count() == 0
     assert outbox.parked_count() == 1
+    assert outbox.materials_lost_count() == 0
 
 
 def test_refused_event_without_materials_is_not_resent(store):
@@ -530,3 +532,55 @@ def test_refused_event_without_materials_is_not_resent(store):
 
     assert len(sent) == 1
     assert outbox.parked_count() == 1
+
+
+def test_null_resend_fires_materials_lost_signal(store):
+    outbox, _stages = store
+    event = _files_ready_event()
+    outbox.append(event)
+    worker, _sent = _materials_worker(store, [_refused, ok_all])
+    lost = []
+    worker.materialsLostChanged.connect(lost.append)
+
+    worker._apply([event], worker._send([event]))
+
+    assert lost and lost[-1] == 1
+    with open(outbox.materials_lost_path, encoding="utf-8") as fh:
+        record = fh.read()
+    assert "job/0001" in record and "WHMR16" not in record
+
+
+def test_one_bad_line_of_three_sends_the_other_two(store, caplog):
+    outbox, stages = store
+    good = dict(_MATERIAL)
+    bad = {**_MATERIAL, "code": "BAD", "width_mm": 100001}
+    other = {**_MATERIAL, "code": "OTHER"}
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock(),
+                             materials_fn=lambda paths: ([good, bad, other], []))
+    lost = []
+    worker.materialsLostChanged.connect(lost.append)
+
+    with caplog.at_level("WARNING", logger="ckops_sync_worker"):
+        worker._process(StageRequest("files_ready", "jobs/m", "Job M",
+                                     nc_paths=("x.nc",)))
+
+    (event,) = outbox.pending()
+    assert [m["code"] for m in event["materials"]] == ["WHMR16", "OTHER"]
+    assert outbox.materials_lost_count() == 1
+    assert lost and lost[-1] == 1
+    warnings = [r.getMessage() for r in caplog.records]
+    assert any("materials[1]" in w for w in warnings)
+    assert not any("100001" in w for w in warnings)
+
+
+def test_all_lines_bad_sends_null_and_counts(store):
+    outbox, stages = store
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock(),
+                             materials_fn=lambda paths: ([{"code": ""}], []))
+
+    worker._process(StageRequest("files_ready", "jobs/n", "Job N",
+                                 nc_paths=("x.nc",)))
+
+    (event,) = outbox.pending()
+    assert event["materials"] is None
+    assert outbox.materials_lost_count() == 1

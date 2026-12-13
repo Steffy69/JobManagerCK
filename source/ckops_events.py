@@ -7,6 +7,7 @@ Frozen interface (Phase E, U2):
     build_event(stage, jmck_ref, job_name, *, co_job_id=None, customer=None,
                 materials=None, occurred_at=None, event_id=None) -> dict
     validate_event(event) -> tuple[str, ...]   # empty tuple = valid
+    split_valid_materials(materials) -> (valid_lines, dropped_indexes)
 
 Event shape (ingest contract, see the Phase E build plan):
     {event_id, jmck_ref, co_job_id|null, job_name, customer|null, stage,
@@ -302,6 +303,24 @@ def _validate_material(index: int, material: Any) -> list[str]:
         if not _in_range(incomplete, MAX_EDGES):
             errors.append(f"{prefix}.edges_incomplete must be an integer from 0 to {MAX_EDGES}")
     return errors
+
+
+def split_valid_materials(materials: list[Any]) -> tuple[list[Any], list[int]]:
+    """Split material lines into (lines the server accepts, dropped indexes).
+
+    Each line gets the same limits as ``build_event`` (cut texts, capped
+    tapes) and is then checked alone, so one bad line does not cost the
+    whole list. The caller's lines are not changed.
+    """
+    valid: list[Any] = []
+    dropped: list[int] = []
+    for index, material in enumerate(materials):
+        copy = _copy_material(material)
+        if _validate_material(index, copy):
+            dropped.append(index)
+        else:
+            valid.append(copy)
+    return valid, dropped
 
 
 def _validate_edge_tape(prefix: str, tape: Any) -> list[str]:

@@ -1,7 +1,8 @@
 """Status-bar label that shows the CK OPS sync state.
 
 Created only when CK OPS is enabled. It receives the worker signals
-(``pendingChanged``, ``parkedChanged``, ``stateChanged``) through queued
+(``pendingChanged``, ``parkedChanged``, ``materialsLostChanged``,
+``stateChanged``) through queued
 connections and only repaints its own text. It holds no reference to the
 worker and does no I/O.
 """
@@ -19,6 +20,7 @@ TEXT_OK = "CK OPS ✓"
 TEXT_PENDING = "CK OPS: {n} pending"
 TEXT_OFFLINE = "CK OPS offline ({n})"
 TEXT_AUTH_ERROR = "CK OPS key rejected"
+TEXT_MATERIALS_LOST = " ⚠ materials not sent"
 
 
 def status_text(state: str, pending: int) -> str:
@@ -32,10 +34,16 @@ def status_text(state: str, pending: int) -> str:
     return TEXT_OK
 
 
-def parked_tooltip(parked: int) -> str:
-    """Return the tooltip text for the parked count."""
+def parked_tooltip(parked: int, materials_lost: int = 0) -> str:
+    """Return the tooltip text for the parked and materials-lost counts."""
     noun = "event" if parked == 1 else "events"
-    return f"CK OPS: {parked} parked {noun}"
+    text = f"CK OPS: {parked} parked {noun}"
+    if materials_lost > 0:
+        text += (
+            f"\nCK OPS: materials not sent: {materials_lost} job(s)"
+            " (see ckops_materials_lost.jsonl)"
+        )
+    return text
 
 
 class CkopsStatusWidget(QLabel):
@@ -46,6 +54,7 @@ class CkopsStatusWidget(QLabel):
         self._state = STATE_OK
         self._pending = 0
         self._parked = 0
+        self._materials_lost = 0
         self.setObjectName("ckopsStatusLabel")
         self._repaint()
 
@@ -71,11 +80,19 @@ class CkopsStatusWidget(QLabel):
         self._parked = max(0, int(parked))
         self._repaint()
 
+    @pyqtSlot(int)
+    def on_materials_lost_changed(self, lost: int) -> None:
+        self._materials_lost = max(0, int(lost))
+        self._repaint()
+
     @pyqtSlot(str)
     def on_state_changed(self, state: str) -> None:
         self._state = str(state)
         self._repaint()
 
     def _repaint(self) -> None:
-        self.setText(status_text(self._state, self._pending))
-        self.setToolTip(parked_tooltip(self._parked))
+        text = status_text(self._state, self._pending)
+        if self._materials_lost > 0:
+            text += TEXT_MATERIALS_LOST
+        self.setText(text)
+        self.setToolTip(parked_tooltip(self._parked, self._materials_lost))

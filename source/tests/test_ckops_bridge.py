@@ -42,6 +42,7 @@ URL = "https://ckops.example.test"
 class FakeWorker(QObject):
     pendingChanged = pyqtSignal(int)
     parkedChanged = pyqtSignal(int)
+    materialsLostChanged = pyqtSignal(int)
     stateChanged = pyqtSignal(str)
 
     def __init__(self) -> None:
@@ -308,6 +309,9 @@ def test_start_installs_widget_then_starts_worker(qtbot, bridge):
     assert widget.text() == "CK OPS offline (3)"
     worker.parkedChanged.emit(2)
     assert widget.toolTip() == "CK OPS: 2 parked events"
+    worker.materialsLostChanged.emit(1)
+    assert "materials not sent: 1" in widget.toolTip()
+    assert "materials not sent" in widget.text()
 
 
 def test_shutdown_is_idempotent_and_stops_hooks(bridge):

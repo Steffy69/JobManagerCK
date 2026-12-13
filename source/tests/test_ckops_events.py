@@ -411,3 +411,13 @@ def test_client_verdict_matches_ckops_ingest_schema():
     server = json.loads(run.stdout)
     client = [validate_event(e) == () for e in events]
     assert client == server
+
+
+def test_split_valid_materials_drops_only_bad_lines():
+    from ckops_events import split_valid_materials
+
+    lines = [_material(), _material(code="X", width_mm=100001), _material(code="Y")]
+    valid, dropped = split_valid_materials(lines)
+    assert [m["code"] for m in valid] == ["WHMR16", "Y"]
+    assert dropped == [1]
+    assert lines[1]["width_mm"] == 100001  # input not changed

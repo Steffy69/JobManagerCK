@@ -14,12 +14,13 @@ the worker thread:
 Backoff: 30 s, doubled per failure, capped at 600 s, reset on success.
 An auth error (401/403) waits the maximum at once.
 
-The worker talks to the GUI only through the three signals below. It
+The worker talks to the GUI only through the four signals below. It
 never touches widgets and never takes the main window ``_busy`` lock.
 
 Outbox interface used (``ckops_outbox.Outbox``): ``append(event)``,
 ``pending(limit)``, ``remove(ids)``, ``park(ids, reason)``, ``count()``,
-``parked_count()``. Stage record: ``StageRecord.has/mark``.
+``parked_count()``, ``note_materials_lost(ref, reason)``,
+``materials_lost_count()``. Stage record: ``StageRecord.has/mark``.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from typing import Any, Callable, Optional
 from PyQt5.QtCore import QThread, pyqtSignal
 
 import ckops_client
-from ckops_events import STAGE_FILES_READY, build_event
+from ckops_events import STAGE_FILES_READY, build_event, split_valid_materials
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,8 @@ class CkopsSyncWorker(QThread):
 
     pendingChanged = pyqtSignal(int)
     parkedChanged = pyqtSignal(int)
+    #: Count of jobs sent with fewer material lines than were read.
+    materialsLostChanged = pyqtSignal(int)
     stateChanged = pyqtSignal(str)
 
     def __init__(
@@ -120,6 +123,7 @@ class CkopsSyncWorker(QThread):
         self._singles_left = 0
         self._last_pending: Optional[int] = None
         self._last_parked: Optional[int] = None
+        self._last_materials_lost: Optional[int] = None
         self._last_state: Optional[str] = None
         # True after a send cycle failed on outbox I/O: wait the backoff
         # and try again even when count() reports 0.
@@ -238,11 +242,13 @@ class CkopsSyncWorker(QThread):
         if stage == STAGE_FILES_READY and request.nc_paths:
             materials = self._read_materials(ref, request.nc_paths)
 
-        event = self._build(request, materials)
+        event, lost_reason = self._build(request, materials)
         if event is None:
             return
         if not self._append(event):
             return
+        if lost_reason:
+            self._note_materials_lost(ref, lost_reason)
         try:
             self._stages.mark(ref, stage)
         except OSError as exc:
@@ -263,12 +269,30 @@ class CkopsSyncWorker(QThread):
             logger.warning("CK OPS materials %s: %s", ref, warning)
         return materials
 
-    def _build(self, request: StageRequest, materials: Optional[list]) -> Optional[dict]:
+    def _build(
+        self, request: StageRequest, materials: Optional[list]
+    ) -> tuple[Optional[dict], Optional[str]]:
+        """Return (event or None, reason when material lines were lost)."""
         kwargs = {
             "co_job_id": request.co_job_id,
             "customer": request.customer,
             "occurred_at": request.occurred_at,
         }
+        lost_reason = None
+        if isinstance(materials, list) and materials:
+            valid, dropped = split_valid_materials(materials)
+            for index in dropped:
+                # Index only: line values can hold names from the job files.
+                logger.warning(
+                    "CK OPS material line materials[%d] of %s failed the "
+                    "ingest check; not sent", index, request.jmck_ref,
+                )
+            if dropped:
+                lost_reason = (
+                    f"{len(dropped)} of {len(materials)} material lines "
+                    "failed the ingest check"
+                )
+                materials = valid or None
         try:
             return build_event(
                 request.stage,
@@ -276,19 +300,25 @@ class CkopsSyncWorker(QThread):
                 request.job_name,
                 materials=materials,
                 **kwargs,
-            )
+            ), lost_reason
         except ValueError as exc:
             if materials is None:
                 logger.warning("CK OPS event dropped: %s", exc)
-                return None
+                return None, None
             logger.warning("CK OPS materials invalid, sending null: %s", exc)
         try:
             return build_event(
                 request.stage, request.jmck_ref, request.job_name, **kwargs
-            )
+            ), "materials failed the ingest check; sent without materials"
         except ValueError as exc:
             logger.warning("CK OPS event dropped: %s", exc)
-            return None
+            return None, None
+
+    def _note_materials_lost(self, ref: str, reason: str) -> None:
+        try:
+            self._outbox.note_materials_lost(ref, reason)
+        except Exception:  # noqa: BLE001 - the record is display only
+            logger.exception("CK OPS materials-lost record failed for %s", ref)
 
     def _append(self, event: dict) -> bool:
         try:
@@ -354,6 +384,7 @@ class CkopsSyncWorker(QThread):
         so bad material data cannot keep the stage from CK OPS. The outbox
         keeps the original event until the result is applied."""
         result = self._send_raw(batch)
+        result_detail = result.detail
         if (
             result.outcome == ckops_client.OUTCOME_REJECTED
             and len(batch) == 1
@@ -365,6 +396,16 @@ class CkopsSyncWorker(QThread):
                 result.detail,
             )
             result = self._send_raw([{**batch[0], "materials": None}])
+            event_id = str(batch[0].get("event_id"))
+            if (
+                result.outcome == ckops_client.OUTCOME_OK
+                and event_id in result.remove_ids
+            ):
+                self._note_materials_lost(
+                    str(batch[0].get("jmck_ref")),
+                    f"CK OPS refused the materials ({result_detail}); "
+                    "sent without materials",
+                )
         return result
 
     def _send_raw(self, batch: list) -> "ckops_client.SendResult":
@@ -468,6 +509,10 @@ class CkopsSyncWorker(QThread):
         if parked != self._last_parked:
             self._last_parked = parked
             self.parkedChanged.emit(parked)
+        lost = self._safe_count("materials_lost_count")
+        if lost != self._last_materials_lost:
+            self._last_materials_lost = lost
+            self.materialsLostChanged.emit(lost)
 
     def _emit_state(self, state: str) -> None:
         if state != self._last_state:
