@@ -28,13 +28,19 @@ line whose ``code`` is over ``MAX_CODE_CHARS`` is dropped with a log warning
 (a cut code could match the wrong stock item); more than ``MAX_EDGE_TAPES_PER_MATERIAL`` edge tapes
 keeps the longest ones (``length_mm``; null counts as shortest), in their
 first order, with a log warning. ``validate_event`` rejects lines over the
-limits, so a hand-made event cannot get a 422 for the whole batch.
+limits, so a hand-made event cannot get a 422 for the whole batch. It also
+applies the server's other rules: ``co_job_id`` is 1-9 digits or null, the
+dimension, edge and edge-length bounds, and a ``code`` or edge tape
+``raw_name`` must not be blank after control and zero-width characters
+are removed. The test suite compares the verdicts with the real CK OPS schema.
 """
 
 from __future__ import annotations
 
 import logging
 import ntpath
+import re
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -83,6 +89,14 @@ MAX_CODE_CHARS = 100
 MAX_DESCRIPTION_CHARS = 1000
 MAX_SHEETS_PER_LINE = 500
 MAX_MATERIALS_PER_EVENT = 500
+MAX_THICKNESS_MM = 1000
+MAX_SHEET_SIDE_MM = 100_000  # width_mm and length_mm
+MAX_EDGES = 1_000_000  # edge tape edges, and edges_incomplete
+MAX_EDGE_LENGTH_MM = 5_000_000
+# co_job_id is the CO job number: 1-9 ASCII digits (server _co_job_id_digits).
+CO_JOB_ID_RE = re.compile(r"[0-9]{1,9}")
+# Server clean_text turns these Unicode categories into spaces.
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
 
 # Fixed namespace so a (ref, stage) pair always gives the same event_id.
 # A replay after a lost stage record is then a server-side "duplicate".
@@ -214,6 +228,23 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _blank_after_clean(value: str) -> bool:
+    """True when the server's clean_text leaves nothing: only spaces,
+    controls and zero-width or bidi format characters."""
+    return all(
+        ch.isspace() or unicodedata.category(ch) in _HIDDEN_CATEGORIES
+        for ch in unicodedata.normalize("NFKC", value)
+    )
+
+
+def _in_range(value: Any, high: float) -> bool:
+    """Integer from 0 to ``high``."""
+    return (
+        isinstance(value, int) and not isinstance(value, bool)
+        and 0 <= value <= high
+    )
+
+
 def _validate_iso_tz(value: Any) -> Optional[str]:
     if not isinstance(value, str) or not value:
         return "occurred_at must be a non-empty string"
@@ -241,8 +272,11 @@ def _validate_material(index: int, material: Any) -> list[str]:
         if extra:
             errors.append(f"{prefix} unknown keys {extra}")
     code = material.get("code")
-    if not isinstance(code, str) or not code or len(code) > MAX_CODE_CHARS:
-        errors.append(f"{prefix}.code must be a non-empty string of at most {MAX_CODE_CHARS} chars")
+    if (
+        not isinstance(code, str) or len(code) > MAX_CODE_CHARS
+        or _blank_after_clean(code)
+    ):
+        errors.append(f"{prefix}.code must be a non-blank string of at most {MAX_CODE_CHARS} chars")
     description = material.get("description")
     if not isinstance(description, str) or len(description) > MAX_DESCRIPTION_CHARS:
         errors.append(f"{prefix}.description must be a string of at most {MAX_DESCRIPTION_CHARS} chars")
@@ -254,8 +288,9 @@ def _validate_material(index: int, material: Any) -> list[str]:
         errors.append(f"{prefix}.sheets must be an integer from 1 to {MAX_SHEETS_PER_LINE}")
     for key in _MATERIAL_DIMENSION_KEYS:
         value = material.get(key)
-        if value is not None and (not _is_number(value) or value <= 0):
-            errors.append(f"{prefix}.{key} must be a positive number or null")
+        high = MAX_THICKNESS_MM if key == "thickness_mm" else MAX_SHEET_SIDE_MM
+        if value is not None and (not _is_number(value) or not 0 < value <= high):
+            errors.append(f"{prefix}.{key} must be a number above 0 and at most {high}, or null")
     if "raw_name" in material:
         raw_name = material["raw_name"]
         if not isinstance(raw_name, str) or not raw_name or len(raw_name) > MAX_RAW_NAME_CHARS:
@@ -264,8 +299,8 @@ def _validate_material(index: int, material: Any) -> list[str]:
         errors.extend(_validate_edge_tapes(prefix, material["edge_tapes"]))
     if "edges_incomplete" in material:
         incomplete = material["edges_incomplete"]
-        if not isinstance(incomplete, int) or isinstance(incomplete, bool) or incomplete < 0:
-            errors.append(f"{prefix}.edges_incomplete must be an integer >= 0")
+        if not _in_range(incomplete, MAX_EDGES):
+            errors.append(f"{prefix}.edges_incomplete must be an integer from 0 to {MAX_EDGES}")
     return errors
 
 
@@ -276,15 +311,18 @@ def _validate_edge_tape(prefix: str, tape: Any) -> list[str]:
     if set(tape) != EDGE_TAPE_KEYS:
         errors.append(f"{prefix} must have keys {sorted(EDGE_TAPE_KEYS)}")
     raw_name = tape.get("raw_name")
-    if not isinstance(raw_name, str) or not raw_name.strip() or len(raw_name) > MAX_RAW_NAME_CHARS:
+    if (
+        not isinstance(raw_name, str) or len(raw_name) > MAX_RAW_NAME_CHARS
+        or _blank_after_clean(raw_name)
+    ):
         errors.append(f"{prefix}.raw_name must be a non-blank string of at most {MAX_RAW_NAME_CHARS} chars")
-    edges = tape.get("edges")
-    # Server rule: ge=0 (CK OPS IngestEdgeTape.edges).
-    if not isinstance(edges, int) or isinstance(edges, bool) or edges < 0:
-        errors.append(f"{prefix}.edges must be an integer >= 0")
+    if not _in_range(tape.get("edges"), MAX_EDGES):
+        errors.append(f"{prefix}.edges must be an integer from 0 to {MAX_EDGES}")
     length = tape.get("length_mm")
-    if length is not None and (not _is_number(length) or length <= 0):
-        errors.append(f"{prefix}.length_mm must be a positive number or null")
+    if length is not None and (
+        not _is_number(length) or not 0 < length <= MAX_EDGE_LENGTH_MM
+    ):
+        errors.append(f"{prefix}.length_mm must be a number above 0 and at most {MAX_EDGE_LENGTH_MM}, or null")
     return errors
 
 
@@ -350,7 +388,11 @@ def validate_event(event: Any) -> tuple[str, ...]:
     job_name = event.get("job_name")
     if not isinstance(job_name, str) or not job_name:
         errors.append("job_name must be a non-empty string")
-    errors.extend(_validate_optional_str(event, "co_job_id"))
+    co_job_id = event.get("co_job_id")
+    if co_job_id is not None and (
+        not isinstance(co_job_id, str) or not CO_JOB_ID_RE.fullmatch(co_job_id)
+    ):
+        errors.append("co_job_id must be 1-9 digits or null")
     errors.extend(_validate_optional_str(event, "customer"))
     stage = event.get("stage")
     if stage not in STAGES:

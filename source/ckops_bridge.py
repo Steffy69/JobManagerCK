@@ -275,7 +275,12 @@ class CkopsBridge:
             return
         co_job_id = None
         if getattr(job, "job_type", None) == JobType.CABINETRY_ONLINE:
-            co_job_id = extract_job_id(job.files) or None
+            co_job_id = extract_job_id(job.files)
+            if co_job_id is None and job.files.mdb_files:
+                logger.warning(
+                    "CK OPS %s for %s: no single CO job id in the .mdb names; "
+                    "sending without it", stage, ref,
+                )
         request = StageRequest(
             stage=stage,
             jmck_ref=ref,

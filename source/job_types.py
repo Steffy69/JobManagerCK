@@ -6,6 +6,7 @@ Supports both flat folders (all files in root) and structured folders
 
 import logging
 import os
+import re
 from dataclasses import dataclass
 from enum import Enum, auto
 
@@ -52,15 +53,27 @@ def detect_job_type(files: JobFiles) -> JobType:
     return JobType.CABINETRY_ONLINE
 
 
-def extract_job_id(files: JobFiles) -> str | None:
-    """Extract job ID from the first .mdb filename (stem without extension).
+# A CO job id is 1-9 digits (same rule as the CK OPS ingest co_job_id).
+_JOB_ID_RE = re.compile(r"[0-9]{1,9}")
 
-    Returns None if no .mdb files exist.
+
+def extract_job_id(files: JobFiles) -> str | None:
+    """Return the job ID from the .mdb filenames (stem without extension).
+
+    Only stems of 1-9 digits count, so an Explorer copy such as
+    '12345 - Copy.mdb' is ignored. Returns None when no .mdb stem is a
+    job ID, or when two different job IDs are found (the job is ambiguous).
     E.g., 'S:\\Jobs\\...\\Label Data\\12345.mdb' → '12345'
     """
-    if not files.mdb_files:
-        return None
-    return os.path.splitext(os.path.basename(files.mdb_files[0]))[0]
+    ids = {
+        stem
+        for stem in (
+            os.path.splitext(os.path.basename(path))[0]
+            for path in files.mdb_files
+        )
+        if _JOB_ID_RE.fullmatch(stem)
+    }
+    return ids.pop() if len(ids) == 1 else None
 
 
 def build_display_name(folder_name: str, files: JobFiles) -> str:

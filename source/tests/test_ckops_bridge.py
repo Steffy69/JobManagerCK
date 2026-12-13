@@ -496,3 +496,24 @@ def test_window_close_shuts_bridge_down(hooked_window):
     window, recorder = hooked_window
     window.close()
     assert ("shutdown",) in recorder.calls
+
+
+# -- co_job_id comes only from digit .mdb stems ----------------------------
+
+
+def test_files_ready_ignores_copied_mdb(bridge):
+    b, worker, _ = bridge
+    job = _job("Smith", mdb=("12345 - Copy.mdb", "12345.mdb"))
+    b.on_jobs_scanned([job])
+    b.on_jobs_scanned([job])
+    assert worker.requests[0].co_job_id == "12345"
+
+
+def test_files_ready_two_job_ids_sends_null(bridge, caplog):
+    b, worker, _ = bridge
+    job = _job("Smith", mdb=("12345.mdb", "67890.mdb"))
+    with caplog.at_level("WARNING", logger="ckops_bridge"):
+        b.on_jobs_scanned([job])
+        b.on_jobs_scanned([job])
+    assert worker.requests[0].co_job_id is None
+    assert any("job id" in r.getMessage() for r in caplog.records)

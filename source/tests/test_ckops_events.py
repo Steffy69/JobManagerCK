@@ -300,3 +300,114 @@ def test_limits_match_ckops_ingest_schema():
     assert ckops_events.MAX_CODE_CHARS == field_max("code")
     assert ckops_events.MAX_DESCRIPTION_CHARS == field_max("description")
     assert ckops_events.MAX_RAW_NAME_CHARS == field_max("raw_name")
+    assert ckops_events.MAX_EDGE_LENGTH_MM == constant("MAX_EDGE_LENGTH_MM")
+
+
+# -- co_job_id and material bounds (same verdict as the CK OPS schema) ------
+
+
+@pytest.mark.parametrize("co_job_id", ["12345 - Copy", "12345A", "1234567890", " 123", "١٢٣"])
+def test_validate_rejects_non_digit_co_job_id(co_job_id):
+    assert validate_event(_valid_event(co_job_id=co_job_id)) != ()
+
+
+@pytest.mark.parametrize("co_job_id", [None, "1", "123456789"])
+def test_validate_accepts_digit_co_job_id(co_job_id):
+    assert validate_event(_valid_event(co_job_id=co_job_id)) == ()
+
+
+def _tape(**overrides):
+    return {"raw_name": "T", "edges": 1, "length_mm": 10.0, **overrides}
+
+
+# (overrides for one material line, server accepts?) — each limit and limit + 1.
+_BOUNDARY_MATERIALS = [
+    ({}, True),
+    ({"thickness_mm": 1000}, True),
+    ({"thickness_mm": 1000.5}, False),
+    ({"width_mm": 100000}, True),
+    ({"width_mm": 100001}, False),
+    ({"length_mm": 100000}, True),
+    ({"length_mm": 100001}, False),
+    ({"edges_incomplete": 1_000_000}, True),
+    ({"edges_incomplete": 1_000_001}, False),
+    ({"edge_tapes": [_tape(edges=1_000_000)]}, True),
+    ({"edge_tapes": [_tape(edges=1_000_001)]}, False),
+    ({"edge_tapes": [_tape(length_mm=5_000_000)]}, True),
+    ({"edge_tapes": [_tape(length_mm=5_000_001)]}, False),
+    ({"edge_tapes": [_tape(raw_name="\u200b")]}, False),
+    ({"code": "\u200b"}, False),
+    ({"code": " \u202e\t"}, False),
+    ({"code": "W\u200bH"}, True),
+]
+
+
+@pytest.mark.parametrize("overrides, accepted", _BOUNDARY_MATERIALS)
+def test_validate_material_bounds(overrides, accepted):
+    event = _valid_event(materials=[_material(**overrides)])
+    assert (validate_event(event) == ()) is accepted
+
+
+def _ckops_backend():
+    import os
+
+    backend = os.path.join(
+        os.path.dirname(__file__), "..", "..", "..",
+        "CK OPS", "Continental-Kitchens", "backend",
+    )
+    python = os.path.join(backend, ".venv", "Scripts", "python.exe")
+    if not os.path.exists(python):
+        pytest.skip("CK OPS backend venv not found next to JobManagerCK")
+    return backend, python
+
+
+_SERVER_VERDICT = """
+import json, sys
+from pydantic import ValidationError
+from app.schemas.ingest import IngestEvent
+out = []
+for event in json.load(sys.stdin):
+    try:
+        IngestEvent.model_validate(event)
+        out.append(True)
+    except ValidationError:
+        out.append(False)
+print(json.dumps(out))
+"""
+
+
+def test_client_verdict_matches_ckops_ingest_schema():
+    """Every sample event: validate_event and the real IngestEvent agree."""
+    import json
+    import os
+    import secrets
+    import subprocess
+    from datetime import datetime, timezone
+
+    backend, python = _ckops_backend()
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    base = build_event("files_ready", "cabinetry online/smith", "Smith",
+                       materials=[_material()], occurred_at=now)
+    events = [
+        {**base, "materials": [_material(**overrides)]}
+        for overrides, _ in _BOUNDARY_MATERIALS
+    ] + [
+        {**base, "co_job_id": value}
+        for value in ("12345", "123456789", "1234567890", "12345 - Copy", "12345A")
+    ]
+    env = {
+        **os.environ,
+        # Throwaway values: the schema import needs settings, not a database.
+        "DATABASE_URL": "postgresql://contract-test@127.0.0.1:1/none",
+        "SECRET_KEY": "contract-test-" + secrets.token_hex(32),
+        "CKOPS_ENV_FILE": os.path.join(backend, "no-such.env"),
+        "CO_AUTO_SYNC_ENABLED": "false",
+    }
+    run = subprocess.run(
+        [python, "-c", _SERVER_VERDICT], cwd=backend, env=env,
+        input=json.dumps(events), capture_output=True, text=True, timeout=60,
+    )
+    assert run.returncode == 0, run.stderr[-2000:]
+    server = json.loads(run.stdout)
+    client = [validate_event(e) == () for e in events]
+    assert client == server
