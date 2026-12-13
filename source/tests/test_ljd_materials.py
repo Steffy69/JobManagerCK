@@ -169,6 +169,54 @@ def test_parse_refuses_oversize_file(tmp_path, monkeypatch):
     assert "too large" in str(info.value)
 
 
+def test_label_file_cap_is_8_mb(tmp_path, monkeypatch):
+    # Real files are 0.4-0.8 MB; the cap is 10x the largest.
+    assert ljd_materials.MAX_LABEL_FILE_BYTES == 8 * 1024 * 1024
+    path = _write(tmp_path, "big.ljd", _ljd(_part("M_001")))
+    with open(path, "ab") as handle:
+        handle.write(b" " * (8 * 1024 * 1024))
+    with pytest.raises(LjdParseError, match="too large"):
+        parse_ljd_file(path)
+
+
+@pytest.mark.parametrize(
+    ("name", "root", "parse"),
+    [("deep.ljd", "LabelJobData", parse_ljd_file),
+     ("deep_pics.xml", "Thumbnails", parse_pics_file)],
+)
+def test_parse_refuses_deep_nesting_with_low_memory(tmp_path, name, root, parse):
+    import time
+    import tracemalloc
+
+    depth = (1024 * 1024) // len("<a>")
+    path = _write(tmp_path, name, f"<{root}>" + "<a>" * depth)
+    tracemalloc.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(LjdParseError, match="nested too deep"):
+            parse(path)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 20 * 1024 * 1024
+    assert time.monotonic() - started < 5
+
+
+def test_parse_refuses_too_many_elements_in_one_child(tmp_path):
+    count = ljd_materials.MAX_ELEMENTS_PER_CHILD + 1
+    text = "<LabelJobData><LabelData>" + "<a/>" * count + "</LabelData></LabelJobData>"
+    path = _write(tmp_path, "wide.ljd", text)
+    with pytest.raises(LjdParseError, match="too many elements"):
+        parse_ljd_file(path)
+
+
+def test_many_small_root_children_still_parse(tmp_path):
+    # The element cap is per root child: a big job with many labels is fine.
+    labels = [_part(f"M_{n:03d}") for n in range(1, 400)]
+    parsed = parse_ljd_file(_write(tmp_path, "many.ljd", _ljd(*labels)))
+    assert len(parsed.parts) == 399
+
+
 def test_parse_rejects_wrong_root(tmp_path):
     path = _write(tmp_path, "x.ljd", "<?xml version=\"1.0\"?><Other/>")
     with pytest.raises(LjdParseError):

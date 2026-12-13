@@ -64,10 +64,16 @@ logger = logging.getLogger(__name__)
 LJD_SUFFIX = ".ljd"
 PICS_SUFFIX = "_pics.xml"
 # Real .ljd files are 0.4-0.8 MB (images); anything this big is not a label file.
-MAX_LABEL_FILE_BYTES = 64 * 1024 * 1024
+MAX_LABEL_FILE_BYTES = 8 * 1024 * 1024
 # The file is in memory after one read; feed the parser in slices so it can
-# clear finished elements and memory stays near one file.
-FEED_CHUNK_BYTES = 1024 * 1024
+# clear finished elements and memory stays near one file. Small slices also
+# bound how many elements one feed builds before the limits below are checked.
+FEED_CHUNK_BYTES = 64 * 1024
+# Real files nest 6 deep and hold about 60 elements per label. Elements stay
+# in memory until their root child ends, so a crafted file could otherwise
+# cost about 100 bytes of RAM per file byte.
+MAX_XML_DEPTH = 16
+MAX_ELEMENTS_PER_CHILD = 10_000
 
 SIDES: Tuple[str, ...] = ("Top", "Bottom", "Left", "Right", "Front")
 # Side -> its "Label Edge <flag>" field. Front has no flag field.
@@ -231,6 +237,7 @@ def _iter_elements(path: str, root_tag: str, tags: Sequence[str]):
     data = _read_capped(path)
     parser = ET.XMLPullParser(events=("start", "end"))
     depth = 0
+    child_elements = 0
     root = None
     try:
         for piece in _feed_slices(data):
@@ -245,12 +252,19 @@ def _iter_elements(path: str, root_tag: str, tags: Sequence[str]):
                         if elem.tag != root_tag:
                             raise LjdParseError(f"Root element is <{elem.tag}>, expected <{root_tag}>", path)
                     depth += 1
+                    child_elements += 1
+                    if depth > MAX_XML_DEPTH:
+                        raise LjdParseError(f"XML is nested too deep (over {MAX_XML_DEPTH} levels)", path)
+                    if child_elements > MAX_ELEMENTS_PER_CHILD:
+                        raise LjdParseError(
+                            f"XML has too many elements in one block (over {MAX_ELEMENTS_PER_CHILD})", path)
                     continue
                 depth -= 1
                 if depth == 1:
                     if elem.tag in tags:
                         yield elem.tag, elem
                     root.clear()
+                    child_elements = 0
     except LjdParseError:
         raise
     except ET.ParseError as exc:
