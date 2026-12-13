@@ -669,3 +669,42 @@ def test_single_event_over_budget_is_sent_without_materials(store):
     assert outbox.parked_count() == 0
     assert outbox.materials_lost_count() == 1
     assert session.bodies[-1][0]["materials"] is None
+
+
+# ---------------------------------------------------------------------------
+# per-event size cap (audit r4-3)
+# ---------------------------------------------------------------------------
+
+
+def test_event_cap_is_below_server_body_limit():
+    assert ckops_sync_worker.MAX_EVENT_BYTES < 2 * 1024 * 1024
+
+
+def test_too_large_event_is_queued_without_materials(store, monkeypatch):
+    outbox, stages = store
+    monkeypatch.setattr(ckops_sync_worker, "MAX_EVENT_BYTES", 2_000)
+    materials = [{**_MATERIAL, "code": f"C{i:03d}"} for i in range(30)]
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock(),
+                             materials_fn=lambda paths: (materials, []))
+
+    worker._process(StageRequest("files_ready", "jobs/big", "Job Big",
+                                 nc_paths=("x.nc",)))
+
+    (event,) = outbox.pending()
+    assert event["materials"] is None
+    assert outbox.materials_lost_count() == 1
+    with open(outbox.materials_lost_path, encoding="utf-8") as fh:
+        assert "too large" in fh.read()
+
+
+def test_event_under_cap_keeps_materials(store):
+    outbox, stages = store
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock(),
+                             materials_fn=lambda paths: ([dict(_MATERIAL)], []))
+
+    worker._process(StageRequest("files_ready", "jobs/s", "Job S",
+                                 nc_paths=("x.nc",)))
+
+    (event,) = outbox.pending()
+    assert event["materials"] == [_MATERIAL]
+    assert outbox.materials_lost_count() == 0

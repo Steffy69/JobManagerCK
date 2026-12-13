@@ -25,6 +25,7 @@ Outbox interface used (``ckops_outbox.Outbox``): ``append(event)``,
 
 from __future__ import annotations
 
+import json
 import logging
 import queue
 import threading
@@ -47,6 +48,10 @@ MAX_BACKOFF_S = 600.0
 SHUTDOWN_DRAIN_S = 10.0
 #: ``QThread.wait`` timeout used by ``shutdown``, in milliseconds.
 SHUTDOWN_WAIT_MS = 12000
+
+#: Largest event (UTF-8 JSON) queued with materials. CK OPS refuses a
+#: request body over 2 MiB; a bigger event is queued without materials.
+MAX_EVENT_BYTES = 1_500_000
 
 #: Values sent on ``stateChanged``.
 STATE_OK = "ok"
@@ -293,23 +298,33 @@ class CkopsSyncWorker(QThread):
                     "failed the ingest check"
                 )
                 materials = valid or None
+        null_reason = "materials failed the ingest check; sent without materials"
         try:
-            return build_event(
+            event = build_event(
                 request.stage,
                 request.jmck_ref,
                 request.job_name,
                 materials=materials,
                 **kwargs,
-            ), lost_reason
+            )
         except ValueError as exc:
             if materials is None:
                 logger.warning("CK OPS event dropped: %s", exc)
                 return None, None
             logger.warning("CK OPS materials invalid, sending null: %s", exc)
+        else:
+            size = len(json.dumps(event, ensure_ascii=False).encode("utf-8"))
+            if materials is None or size <= MAX_EVENT_BYTES:
+                return event, lost_reason
+            logger.warning(
+                "CK OPS event for %s is too large (%d bytes); sending "
+                "without materials", request.jmck_ref, size,
+            )
+            null_reason = f"event too large ({size} bytes); sent without materials"
         try:
             return build_event(
                 request.stage, request.jmck_ref, request.job_name, **kwargs
-            ), "materials failed the ingest check; sent without materials"
+            ), null_reason
         except ValueError as exc:
             logger.warning("CK OPS event dropped: %s", exc)
             return None, None

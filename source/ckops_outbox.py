@@ -46,10 +46,14 @@ MATERIALS_LOST_NAME = "ckops_materials_lost.jsonl"
 
 WARN_PENDING = 2_000
 MAX_PENDING = 20_000
+#: Largest outbox file. Every remove/park rewrites the whole file and all
+#: pending events stay in memory, so the size must stay bounded.
+MAX_OUTBOX_BYTES = 50 * 1024 * 1024
 
 
 class OutboxFull(RuntimeError):
-    """Raised by ``Outbox.append`` at ``MAX_PENDING`` pending events."""
+    """Raised by ``Outbox.append`` at ``MAX_PENDING`` pending events or
+    when the event would take the file past ``MAX_OUTBOX_BYTES``."""
 
     code = "outbox_full"
 
@@ -81,6 +85,11 @@ def _dumps(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
+def _line_bytes(event: Any) -> int:
+    """Size of one stored outbox line, newline included."""
+    return len(_dumps(event).encode("utf-8")) + 1
+
+
 class Outbox:
     """File-backed FIFO queue of ingest events."""
 
@@ -98,6 +107,7 @@ class Outbox:
         )
         self._lock = threading.Lock()
         self._events: Optional[tuple[dict[str, Any], ...]] = None
+        self._bytes = 0
         self._parked: Optional[int] = None
         self._materials_lost: Optional[int] = None
 
@@ -106,6 +116,7 @@ class Outbox:
     def _ensure_loaded(self) -> tuple[dict[str, Any], ...]:
         if self._events is None:
             self._events = self._load()
+            self._bytes = sum(_line_bytes(e) for e in self._events)
         return self._events
 
     def _load(self) -> tuple[dict[str, Any], ...]:
@@ -162,9 +173,15 @@ class Outbox:
                 raise OutboxFull(
                     f"CK OPS outbox full ({MAX_PENDING} pending events)"
                 )
+            size = _line_bytes(event)
+            if self._bytes + size > MAX_OUTBOX_BYTES:
+                raise OutboxFull(
+                    f"CK OPS outbox full ({MAX_OUTBOX_BYTES} bytes)"
+                )
             stored = copy.deepcopy(event)
             _append_lines(self._path, [_dumps(stored)])
             self._events = events + (stored,)
+            self._bytes += size
             if len(self._events) == WARN_PENDING:
                 logger.warning(
                     "CK OPS outbox reached %d pending events", WARN_PENDING
@@ -192,6 +209,7 @@ class Outbox:
             if removed:
                 self._rewrite(kept)
                 self._events = kept
+                self._bytes = sum(_line_bytes(e) for e in kept)
             return removed
 
     def park(self, event_ids: Iterable[str], reason: str) -> int:
@@ -214,6 +232,7 @@ class Outbox:
             kept = tuple(e for e in events if e["event_id"] not in ids)
             self._rewrite(kept)
             self._events = kept
+            self._bytes = sum(_line_bytes(e) for e in kept)
             if self._parked is not None:
                 self._parked += len(moving)
             logger.warning("CK OPS: parked %d event(s)", len(moving))

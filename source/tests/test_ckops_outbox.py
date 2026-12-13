@@ -225,3 +225,24 @@ def test_materials_lost_record_sits_next_to_parked_and_survives_restart(paths):
         paths["parked_path"]
     )
     assert Outbox(**paths).materials_lost_count() == 2
+
+
+def test_byte_cap_default():
+    assert ckops_outbox.MAX_OUTBOX_BYTES == 50 * 1024 * 1024
+
+
+def test_refuses_append_past_byte_cap(outbox, paths, monkeypatch):
+    one = len(json.dumps(_event(1), ensure_ascii=False,
+                         separators=(",", ":")).encode("utf-8")) + 1
+    monkeypatch.setattr(ckops_outbox, "MAX_OUTBOX_BYTES", one * 2 + 10)
+    outbox.append(_event(1))
+    outbox.append(_event(2))
+    with pytest.raises(OutboxFull):
+        outbox.append(_event(3))
+    assert _ids(outbox.pending()) == _ids([_event(1), _event(2)])
+    # A reload counts the bytes on disk too.
+    with pytest.raises(OutboxFull):
+        Outbox(**paths).append(_event(3))
+    # Removing an event frees its bytes.
+    outbox.remove([_event(1)["event_id"]])
+    assert outbox.append(_event(3)) is True
