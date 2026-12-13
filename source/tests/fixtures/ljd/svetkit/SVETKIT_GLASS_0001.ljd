@@ -1,0 +1,152 @@
+<?xml version="1.0"?>
+<LabelJobData>
+  <LabelDesign>
+    <Properties>
+      <Name>CabWize 100x73</Name>
+      <Width>102000</Width>
+      <Height>73750</Height>
+    </Properties>
+    <Items>
+      <TextItem>
+        <ID>0</ID>
+        <DataFieldName>Material</DataFieldName>
+        <Text>Material</Text>
+      </TextItem>
+    </Items>
+  </LabelDesign>
+  <LabelFormat>
+    <FormatName>CABWIZE1PERPAGE</FormatName>
+  </LabelFormat>
+  <Plate>
+    <Width W="2416.0000"/>
+    <Height H="1219.0000"/>
+    <Margin M="0.0000"/>
+  </Plate>
+  <LabelData>
+    <DataField>
+      <LabelNumber N="1"/>
+    </DataField>
+    <DataField>
+      <Name>SheetName</Name>
+      <Type>Text</Type>
+      <Value>
+        <Text>Navurban 18mm Tablelands_001</Text>
+      </Value>
+    </DataField>
+    <DataField>
+      <Name>Part_Name</Name>
+      <Type>Text</Type>
+      <Value>
+        <Text>Door</Text>
+      </Value>
+    </DataField>
+    <DataField>
+      <Name>Width</Name>
+      <Type>Text</Type>
+      <Value>
+        <Text>640</Text>
+      </Value>
+    </DataField>
+    <DataField>
+      <Name>Length</Name>
+      <Type>Text</Type>
+      <Value>
+        <Text>596</Text>
+      </Value>
+    </DataField>
+    <DataField>
+      <Name>Thickness</Name>
+      <Type>Text</Type>
+      <Value>
+        <Text>18</Text>
+      </Value>
+    </DataField>
+    <DataField>
+      <Name>Material</Name>
+      <Type>Text</Type>
+      <Value>
+        <Text>Navurban 18mm Tablelands</Text>
+      </Value>
+    </DataField>
+    <DataField>
+      <Name>Unit_Number</Name>
+      <Type>Text</Type>
+      <Value>
+        <Text>107</Text>
+      </Value>
+    </DataField>
+    <DataField>
+      <Name>Quantity</Name>
+      <Type>Text</Type>
+      <Value>
+        <Text>1</Text>
+      </Value>
+    </DataField>
+    <DataField>
+      <Name>Edging Code</Name>
+      <Type>Text</Type>
+      <Value>2L2S</Value>
+    </DataField>
+    <DataField>
+      <Name>Label Edge Top</Name>
+      <Type>Text</Type>
+      <Value>E</Value>
+    </DataField>
+    <DataField>
+      <Name>Label Edge Bot</Name>
+      <Type>Text</Type>
+      <Value>E</Value>
+    </DataField>
+    <DataField>
+      <Name>Label Edge Left</Name>
+      <Type>Text</Type>
+      <Value>E</Value>
+    </DataField>
+    <DataField>
+      <Name>Label Edge Right</Name>
+      <Type>Text</Type>
+      <Value>E</Value>
+    </DataField>
+    <DataField>
+      <Name>Label Edge Material</Name>
+      <Type>Text</Type>
+      <Value>Navurban 1mm Tablelands Edging</Value>
+    </DataField>
+    <DataField>
+      <Name>Label Edge Material Top</Name>
+      <Type>Text</Type>
+      <Value>Navurban 1mm Tablelands Edging</Value>
+    </DataField>
+    <DataField>
+      <Name>Label Edge Material Bottom</Name>
+      <Type>Text</Type>
+      <Value>Navurban 1mm Tablelands Edging</Value>
+    </DataField>
+    <DataField>
+      <Name>Label Edge Material Left</Name>
+      <Type>Text</Type>
+      <Value>Navurban 1mm Tablelands Edging</Value>
+    </DataField>
+    <DataField>
+      <Name>Label Edge Material Right</Name>
+      <Type>Text</Type>
+      <Value>Navurban 1mm Tablelands Edging</Value>
+    </DataField>
+    <DataField>
+      <Name>Label Edge Material Front</Name>
+      <Type>Text</Type>
+      <Value/>
+    </DataField>
+    <DataField>
+      <Name>Thumbnail</Name>
+      <Type>Image</Type>
+      <Value>
+        <Image>
+          <Format>emf</Format>
+          <![CDATA[AQAAAGwAAAAAAAAAAAAAALkHAADnAwAAAAAAAAAAAADTZwAAfjQAACBFTUYAAAEAPEEAACIEAAAG
+AAAAAAAAAAAAAAAAAAAAAAoAAEAGAABYAQAA1wAAAAAAAAAAAAAAAAAAAMA/BQDYRwMAGwAAABAA]]>
+        </Image>
+      </Value>
+    </DataField>
+  </LabelData>
+</LabelJobData>

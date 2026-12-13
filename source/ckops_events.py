@@ -12,6 +12,12 @@ Event shape (ingest contract, see the Phase E build plan):
     {event_id, jmck_ref, co_job_id|null, job_name, customer|null, stage,
      occurred_at (ISO 8601 with timezone), materials|null}
 ``materials`` is a list only on ``files_ready``; it is ``None`` otherwise.
+
+Material line: {code, description, sheets, thickness_mm, width_mm,
+length_mm} plus the optional keys ``raw_name`` (material name as written
+in the job files) and ``edge_tapes`` (list of {raw_name, edges,
+length_mm|null}, only when the job's label files name edge tapes).
+The optional keys keep events queued by older versions valid.
 """
 
 from __future__ import annotations
@@ -52,6 +58,8 @@ MATERIAL_KEYS: frozenset[str] = frozenset({
     "width_mm",
     "length_mm",
 })
+OPTIONAL_MATERIAL_KEYS: frozenset[str] = frozenset({"raw_name", "edge_tapes"})
+EDGE_TAPE_KEYS: frozenset[str] = frozenset({"raw_name", "edges", "length_mm"})
 _MATERIAL_DIMENSION_KEYS = ("thickness_mm", "width_mm", "length_mm")
 
 # Fixed namespace so a (ref, stage) pair always gives the same event_id.
@@ -119,12 +127,23 @@ def build_event(
         "stage": stage,
         "occurred_at": occurred_at if occurred_at is not None else _now_iso(),
         "materials": None if materials is None
-        else [dict(m) for m in materials],
+        else [_copy_material(m) for m in materials],
     }
     errors = validate_event(event)
     if errors:
         raise ValueError("invalid CK OPS event: " + "; ".join(errors))
     return event
+
+
+def _copy_material(material: Any) -> Any:
+    """Copy one material line, edge tape dicts included (bad input is kept for validation)."""
+    if not isinstance(material, dict):
+        return material
+    copy = dict(material)
+    tapes = copy.get("edge_tapes")
+    if isinstance(tapes, list):
+        copy["edge_tapes"] = [dict(t) if isinstance(t, dict) else t for t in tapes]
+    return copy
 
 
 def _is_number(value: Any) -> bool:
@@ -150,9 +169,9 @@ def _validate_material(index: int, material: Any) -> list[str]:
         return [f"{prefix} must be an object"]
     errors: list[str] = []
     keys = set(material)
-    if keys != MATERIAL_KEYS:
+    if not MATERIAL_KEYS <= keys <= MATERIAL_KEYS | OPTIONAL_MATERIAL_KEYS:
         missing = sorted(MATERIAL_KEYS - keys)
-        extra = sorted(keys - MATERIAL_KEYS)
+        extra = sorted(keys - MATERIAL_KEYS - OPTIONAL_MATERIAL_KEYS)
         if missing:
             errors.append(f"{prefix} missing keys {missing}")
         if extra:
@@ -169,6 +188,39 @@ def _validate_material(index: int, material: Any) -> list[str]:
         value = material.get(key)
         if value is not None and (not _is_number(value) or value <= 0):
             errors.append(f"{prefix}.{key} must be a positive number or null")
+    if "raw_name" in material:
+        raw_name = material["raw_name"]
+        if not isinstance(raw_name, str) or not raw_name:
+            errors.append(f"{prefix}.raw_name must be a non-empty string")
+    if "edge_tapes" in material:
+        errors.extend(_validate_edge_tapes(prefix, material["edge_tapes"]))
+    return errors
+
+
+def _validate_edge_tape(prefix: str, tape: Any) -> list[str]:
+    if not isinstance(tape, dict):
+        return [f"{prefix} must be an object"]
+    errors: list[str] = []
+    if set(tape) != EDGE_TAPE_KEYS:
+        errors.append(f"{prefix} must have keys {sorted(EDGE_TAPE_KEYS)}")
+    raw_name = tape.get("raw_name")
+    if not isinstance(raw_name, str) or not raw_name:
+        errors.append(f"{prefix}.raw_name must be a non-empty string")
+    edges = tape.get("edges")
+    if not isinstance(edges, int) or isinstance(edges, bool) or edges < 1:
+        errors.append(f"{prefix}.edges must be an integer >= 1")
+    length = tape.get("length_mm")
+    if length is not None and (not _is_number(length) or length <= 0):
+        errors.append(f"{prefix}.length_mm must be a positive number or null")
+    return errors
+
+
+def _validate_edge_tapes(prefix: str, tapes: Any) -> list[str]:
+    if not isinstance(tapes, list):
+        return [f"{prefix}.edge_tapes must be a list"]
+    errors: list[str] = []
+    for index, tape in enumerate(tapes):
+        errors.extend(_validate_edge_tape(f"{prefix}.edge_tapes[{index}]", tape))
     return errors
 
 

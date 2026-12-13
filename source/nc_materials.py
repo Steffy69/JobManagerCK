@@ -21,6 +21,13 @@ with ``material_resolver.resolve_code``. A file with no dims or no code in
 its name is skipped with a warning; if every file is skipped the job gets
 ``None`` (decision D4: send ``materials: null``).
 
+Source order (materials catalog Build A, 2026-12-13): CabMaster ``.ljd``
+label files in the job folder first (``ljd_materials``), then the job's
+``_pics.xml``, then the ``.nc`` headers above. ``_Flip`` / ``_NotNested``
+``.nc`` files are the other side of a sheet and never add a sheet. Every
+material line carries ``raw_name``: the ``.ljd`` ``Material`` text, the
+CadCode header description, or the code token of the file name.
+
 This module does file I/O. Call it from a worker thread, never the GUI thread.
 """
 
@@ -33,6 +40,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from ljd_materials import find_label_files, summarise_ljd_job, summarise_pics_job
 from material_resolver import normalise_material, resolve_code, resolve_material
 
 logger = logging.getLogger(__name__)
@@ -62,6 +70,8 @@ FILENAME_RE = re.compile(
     r"^(?P<prefix>.+)_(?P<code>[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*)_(?P<sheet>\d+)\.nc$",
     re.IGNORECASE,
 )
+# ``<name>_Flip.nc`` / ``<name>_NotNested.nc``: other side of a sheet, not a sheet.
+EXTRA_SIDE_NC_RE = re.compile(r".+_(?:flip|notnested)\.nc$", re.IGNORECASE)
 _LINE_SPLIT_RE = re.compile(r"\r\n|\r|\n")
 # JS ``String.trim()`` also strips U+FEFF (a UTF-8 BOM); ``str.strip()`` does not.
 _BOM = "\ufeff"
@@ -296,6 +306,7 @@ def _filename_fallback(
     row = {
         "code": code,
         "description": resolved["material"] or code,
+        "raw_name": name_match.group("code"),
         "sheets": 1,
         "thickness_mm": thickness,
         "width_mm": width,
@@ -304,31 +315,44 @@ def _filename_fallback(
     return (("FN", code, thickness, width, length), row), warnings
 
 
-def summarise_job_materials(
-    nc_paths: Iterable[str],
-) -> Tuple[Optional[List[Dict[str, Any]]], List[str]]:
-    """Build the ``materials[]`` list for a ``files_ready`` event.
+def is_extra_side_file(path: str) -> bool:
+    """True for a ``_Flip`` / ``_NotNested`` ``.nc`` file (same sheet, other side)."""
+    return bool(EXTRA_SIDE_NC_RE.match(os.path.basename(path)))
 
-    - Dedupe paths by lower-case basename (first one wins).
-    - 1 file = 1 sheet.
-    - Group by (normalised material, thickness, width, length), first-seen order.
-    - Non-CadCode file: file-name fallback (CabMaster dims + file-name code),
-      group key ``("FN", code, thickness, width, length)``.
-    - Skip files with no fallback with a WARNING log; all bad (or none) -> ``None``.
 
-    Returns ``(materials or None, warnings)``.
-    """
+def _unique_sheet_paths(nc_paths: Iterable[str]) -> List[str]:
+    """Dedupe by lower-case basename (first wins) and drop Flip / NotNested files."""
     seen: set = set()
     unique_paths: List[str] = []
     for path in nc_paths:
         key = os.path.basename(path).lower()
-        if key not in seen:
+        if key not in seen and not is_extra_side_file(path):
             seen.add(key)
             unique_paths.append(path)
+    return unique_paths
 
+
+def _summarise_label_files(nc_paths: List[str]) -> Tuple[Optional[List[Dict[str, Any]]], List[str]]:
+    """Materials from the job's ``.ljd`` files, else its ``_pics.xml``."""
+    ljd_paths, pics_paths = find_label_files(nc_paths)
+    warnings: List[str] = []
+    if ljd_paths:
+        materials, ljd_warnings = summarise_ljd_job(ljd_paths)
+        warnings.extend(ljd_warnings)
+        if materials is not None:
+            return materials, warnings
+    if pics_paths:
+        materials, pics_warnings = summarise_pics_job(pics_paths)
+        warnings.extend(pics_warnings)
+        if materials is not None:
+            return materials, warnings
+    return None, warnings
+
+
+def _summarise_nc_headers(paths: List[str]) -> Tuple[Optional[List[Dict[str, Any]]], List[str]]:
     warnings: List[str] = []
     groups: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
-    for path in unique_paths:
+    for path in paths:
         try:
             header = parse_nc_file(path)
         except NcParseError as exc:
@@ -352,6 +376,7 @@ def summarise_job_materials(
         row = groups.get(key) or {
             "code": resolve_material(header.material_raw)["code"],
             "description": header.material_raw,
+            "raw_name": header.material_raw,
             "sheets": 1,
             "thickness_mm": thickness,
             "width_mm": width,
@@ -362,3 +387,30 @@ def summarise_job_materials(
     if not groups:
         return None, warnings
     return list(groups.values()), warnings
+
+
+def summarise_job_materials(
+    nc_paths: Iterable[str],
+) -> Tuple[Optional[List[Dict[str, Any]]], List[str]]:
+    """Build the ``materials[]`` list for a ``files_ready`` event.
+
+    - No ``.nc`` sheet files (after Flip / NotNested are dropped) -> ``None``.
+    - ``.ljd`` files in the ``.nc`` folders win (``ljd_materials``), then
+      ``_pics.xml``; their warnings are kept if the job falls through.
+    - Else the ``.nc`` headers: dedupe paths by lower-case basename (first
+      wins), 1 file = 1 sheet, group by (normalised material, thickness,
+      width, length) in first-seen order. Non-CadCode file: file-name
+      fallback (CabMaster dims + file-name code), group key
+      ``("FN", code, thickness, width, length)``.
+    - Skip files with no fallback with a WARNING log; all bad -> ``None``.
+
+    Returns ``(materials or None, warnings)``.
+    """
+    unique_paths = _unique_sheet_paths(nc_paths)
+    if not unique_paths:
+        return None, []
+    materials, warnings = _summarise_label_files(unique_paths)
+    if materials is not None:
+        return materials, warnings
+    nc_materials, nc_warnings = _summarise_nc_headers(unique_paths)
+    return nc_materials, warnings + nc_warnings

@@ -193,3 +193,47 @@ def test_validate_material_null_dimensions_ok():
 
 def test_validate_empty_materials_list_ok():
     assert validate_event(_valid_event(materials=[])) == ()
+
+
+# -- raw_name and edge_tapes (materials catalog Build A) --------------------
+
+
+def test_validate_material_with_raw_name_and_edge_tapes_ok():
+    material = _material(
+        raw_name="16mm Warm Oak",
+        edge_tapes=[
+            {"raw_name": "1mm Edging Warm Oak", "edges": 14, "length_mm": 7665.0},
+            {"raw_name": "2mm Edging Black", "edges": 1, "length_mm": None},
+        ],
+    )
+    assert validate_event(_valid_event(materials=[material])) == ()
+
+
+def test_validate_material_without_raw_name_still_ok():
+    # Events queued by v2.3.0 have no raw_name; they must stay valid in the outbox.
+    assert validate_event(_valid_event(materials=[_material()])) == ()
+
+
+@pytest.mark.parametrize("overrides", [
+    {"raw_name": ""},
+    {"raw_name": 5},
+    {"raw_name": None},
+    {"edge_tapes": "x"},
+    {"edge_tapes": ["x"]},
+    {"edge_tapes": [{"raw_name": "", "edges": 1, "length_mm": None}]},
+    {"edge_tapes": [{"raw_name": "T", "edges": 0, "length_mm": None}]},
+    {"edge_tapes": [{"raw_name": "T", "edges": True, "length_mm": None}]},
+    {"edge_tapes": [{"raw_name": "T", "edges": 1, "length_mm": 0}]},
+    {"edge_tapes": [{"raw_name": "T", "edges": 1}]},
+    {"edge_tapes": [{"raw_name": "T", "edges": 1, "length_mm": None, "x": 1}]},
+])
+def test_validate_rejects_bad_raw_name_or_edge_tapes(overrides):
+    assert validate_event(_valid_event(materials=[_material(**overrides)])) != ()
+
+
+def test_build_event_copies_edge_tapes():
+    tapes = [{"raw_name": "T", "edges": 2, "length_mm": 10.0}]
+    material = _material(raw_name="M", edge_tapes=tapes)
+    event = build_event("files_ready", "a/b", "Job", materials=[material])
+    tapes[0]["edges"] = 99
+    assert event["materials"][0]["edge_tapes"] == [{"raw_name": "T", "edges": 2, "length_mm": 10.0}]

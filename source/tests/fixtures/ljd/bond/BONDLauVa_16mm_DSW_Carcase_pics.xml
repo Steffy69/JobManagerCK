@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<Thumbnails>
+  <DataField>
+    <Properties>
+      <Filename>C:\MachiningOut\BONDLauVa\BONDLauVa_16mm_DSW_Carcase_0001.nc</Filename>
+      <SheetName>16mm DSW Carcase_001</SheetName>
+      <Plate>
+        <Width W="2416.0000"/>
+        <Height H="1219.0000"/>
+      </Plate>
+    </Properties>
+    <Name>NestPreview</Name>
+    <Type>Image</Type>
+    <Value><Image><Format>emf</Format><![CDATA[AQAAAGwAAAAWAAAA]]></Image></Value>
+  </DataField>
+</Thumbnails>

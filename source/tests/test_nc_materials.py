@@ -298,6 +298,7 @@ def test_summary_groups_sheets_by_material_and_size(tmp_path):
         {
             "code": "WHMR",
             "description": "SHOPMATERIALS AVAILABLE HMRPB 16.5 WHITE CARCASE",
+            "raw_name": "SHOPMATERIALS AVAILABLE HMRPB 16.5 WHITE CARCASE",
             "sheets": 2,
             "thickness_mm": 16.5,
             "width_mm": 1210,
@@ -306,6 +307,7 @@ def test_summary_groups_sheets_by_material_and_size(tmp_path):
         {
             "code": "SublmeTk",
             "description": "LAMINEX NATURAL MRMDF 16.5 SUBLIME TEAK",
+            "raw_name": "LAMINEX NATURAL MRMDF 16.5 SUBLIME TEAK",
             "sheets": 1,
             "thickness_mm": 16.5,
             "width_mm": 1210,

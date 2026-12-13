@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<Thumbnails>
+  <DataField>
+    <Properties>
+      <Filename>C:\MachiningOut\SVETKIT\SVETKIT_GLASS_0001.nc</Filename>
+      <SheetName>Navurban 18mm Tablelands_001</SheetName>
+      <Plate>
+        <Width W="2416.0000"/>
+        <Height H="1219.0000"/>
+        <Margin M="0.0000"/>
+      </Plate>
+      <NumberOfPartsOnSheet>1</NumberOfPartsOnSheet>
+    </Properties>
+    <Name>NestPreview</Name>
+    <Type>Image</Type>
+    <Value>
+      <Image>
+        <Format>emf</Format>
+        <![CDATA[AQAAAGwAAAAWAAAADAAAAKQHAADcAwAAAAAAAAAAAADTZwAAfjQAACBFTUYAAAEAOCAAANQBAAAG]]>
+      </Image>
+    </Value>
+  </DataField>
+</Thumbnails>

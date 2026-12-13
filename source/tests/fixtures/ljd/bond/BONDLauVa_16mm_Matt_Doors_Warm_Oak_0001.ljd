@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<LabelJobData>
+  <LabelDesign><Properties><Name>CabWize 100x73</Name></Properties></LabelDesign>
+  <Plate>
+    <Width W="2416.0000"/>
+    <Height H="1219.0000"/>
+    <Margin M="0.0000"/>
+  </Plate>
+  <LabelData>
+    <DataField><LabelNumber N="1"/></DataField>
+    <DataField><Name>SheetName</Name><Type>Text</Type><Value><Text>16mm Warm Oak_001_Flip</Text></Value></DataField>
+    <DataField><Name>Material</Name><Type>Text</Type><Value><Text>16mm Warm Oak</Text></Value></DataField>
+    <DataField><Name>Thickness</Name><Type>Text</Type><Value><Text>16</Text></Value></DataField>
+    <DataField><Name>Width</Name><Type>Text</Type><Value><Text>726</Text></Value></DataField>
+    <DataField><Name>Length</Name><Type>Text</Type><Value><Text>140</Text></Value></DataField>
+    <DataField><Name>Quantity</Name><Type>Text</Type><Value><Text>1</Text></Value></DataField>
+    <DataField><Name>Edging Code</Name><Type>Text</Type><Value>2L2S</Value></DataField>
+    <DataField><Name>Label Edge Material</Name><Type>Text</Type><Value>1mm Edging Warm Oak</Value></DataField>
+    <DataField><Name>Label Edge Material Top</Name><Type>Text</Type><Value>1mm Edging Warm Oak</Value></DataField>
+    <DataField><Name>Label Edge Material Bottom</Name><Type>Text</Type><Value>1mm Edging Warm Oak</Value></DataField>
+    <DataField><Name>Label Edge Material Left</Name><Type>Text</Type><Value>1mm Edging Warm Oak</Value></DataField>
+    <DataField><Name>Label Edge Material Right</Name><Type>Text</Type><Value>1mm Edging Warm Oak</Value></DataField>
+    <DataField><Name>Label Edge Material Front</Name><Type>Text</Type><Value/></DataField>
+    <DataField><Name>Thumbnail</Name><Type>Image</Type><Value><Image><Format>emf</Format><![CDATA[AQAAAGwAAAAAAAAAAAAAALkHAADnAwAA]]></Image></Value></DataField>
+  </LabelData>
+  <LabelData>
+    <DataField><LabelNumber N="1"/></DataField>
+    <DataField><Name>SheetName</Name><Type>Text</Type><Value><Text>16mm Warm Oak_001_Flip</Text></Value></DataField>
+    <DataField><Name>Material</Name><Type>Text</Type><Value><Text>16mm Warm Oak</Text></Value></DataField>
+    <DataField><Name>Thickness</Name><Type>Text</Type><Value><Text>16</Text></Value></DataField>
+    <DataField><Name>Width</Name><Type>Text</Type><Value><Text>876</Text></Value></DataField>
+    <DataField><Name>Length</Name><Type>Text</Type><Value><Text>593</Text></Value></DataField>
+    <DataField><Name>Quantity</Name><Type>Text</Type><Value><Text>1</Text></Value></DataField>
+    <DataField><Name>Edging Code</Name><Type>Text</Type><Value>1L1S</Value></DataField>
+    <DataField><Name>Label Edge Material</Name><Type>Text</Type><Value>1mm Edging Warm Oak</Value></DataField>
+    <DataField><Name>Label Edge Material Top</Name><Type>Text</Type><Value/></DataField>
+    <DataField><Name>Label Edge Material Bottom</Name><Type>Text</Type><Value>1mm Edging Warm Oak</Value></DataField>
+    <DataField><Name>Label Edge Material Left</Name><Type>Text</Type><Value>1mm Edging Warm Oak</Value></DataField>
+    <DataField><Name>Label Edge Material Right</Name><Type>Text</Type><Value/></DataField>
+    <DataField><Name>Label Edge Material Front</Name><Type>Text</Type><Value/></DataField>
+    <DataField><Name>Thumbnail</Name><Type>Image</Type><Value><Image><Format>emf</Format><![CDATA[AQAAAGwAAAAAAAAAAAAAALkHAADnAwAA]]></Image></Value></DataField>
+  </LabelData>
+</LabelJobData>

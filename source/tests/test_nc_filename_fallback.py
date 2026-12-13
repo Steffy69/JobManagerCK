@@ -144,6 +144,7 @@ def test_fallback_canonical_code_from_file_name(tmp_path):
         {
             "code": "BostnOakWM",
             "description": BOSTON_MATERIAL,
+            "raw_name": "BostnOakWM",
             "sheets": 1,
             "thickness_mm": 18.0,
             "width_mm": 1219.0,

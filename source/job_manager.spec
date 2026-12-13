@@ -60,6 +60,7 @@ a = Analysis(
         # CK OPS client (Phase E). requests is imported lazily by
         # ckops_client, so it is listed here too.
         'nc_materials',
+        'ljd_materials',
         'material_resolver',
         'ckops_events',
         'ckops_outbox',

@@ -1,0 +1,55 @@
+<?xml version="1.0"?>
+<Thumbnails>
+  <DataField>
+    <Properties>
+      <Filename>C:\MachiningOut\BONDLauVa\BONDLauVa_16mm_Matt_Doors_Warm_Oak_0001.nc</Filename>
+      <SheetName>16mm Warm Oak_001</SheetName>
+      <Plate>
+        <Width W="2416.0000"/>
+        <Height H="1219.0000"/>
+      </Plate>
+    </Properties>
+    <Name>NestPreview</Name>
+    <Type>Image</Type>
+    <Value><Image><Format>emf</Format><![CDATA[AQAAAGwAAAAWAAAA]]></Image></Value>
+  </DataField>
+  <DataField>
+    <Properties>
+      <Filename>C:\MachiningOut\BONDLauVa\BONDLauVa_16mm_Matt_Doors_Warm_Oak_0001_Flip.nc</Filename>
+      <SheetName>16mm Warm Oak_001_Flip</SheetName>
+      <Plate>
+        <Width W="2416.0000"/>
+        <Height H="1219.0000"/>
+      </Plate>
+    </Properties>
+    <Name>NestPreview</Name>
+    <Type>Image</Type>
+    <Value><Image><Format>emf</Format><![CDATA[AQAAAGwAAAAWAAAA]]></Image></Value>
+  </DataField>
+  <DataField>
+    <Properties>
+      <Filename>C:\MachiningOut\BONDLauVa\BONDLauVa_16mm_Matt_Doors_Warm_Oak_0002.nc</Filename>
+      <SheetName>16mm Warm Oak_002</SheetName>
+      <Plate>
+        <Width W="2416.0000"/>
+        <Height H="1219.0000"/>
+      </Plate>
+    </Properties>
+    <Name>NestPreview</Name>
+    <Type>Image</Type>
+    <Value><Image><Format>emf</Format><![CDATA[AQAAAGwAAAAWAAAA]]></Image></Value>
+  </DataField>
+  <DataField>
+    <Properties>
+      <Filename>C:\MachiningOut\BONDLauVa\BONDLauVa_16mm_Matt_Doors_Warm_Oak_0002_Flip.nc</Filename>
+      <SheetName>16mm Warm Oak_002_Flip</SheetName>
+      <Plate>
+        <Width W="2416.0000"/>
+        <Height H="1219.0000"/>
+      </Plate>
+    </Properties>
+    <Name>NestPreview</Name>
+    <Type>Image</Type>
+    <Value><Image><Format>emf</Format><![CDATA[AQAAAGwAAAAWAAAA]]></Image></Value>
+  </DataField>
+</Thumbnails>
