@@ -521,3 +521,14 @@ def test_files_ready_two_job_ids_sends_null(bridge, caplog):
         b.on_jobs_scanned([job])
     assert worker.requests[0].co_job_id is None
     assert any("job id" in r.getMessage() for r in caplog.records)
+
+
+def test_status_widget_shows_parked_count_in_label(qtbot):
+    widget = CkopsStatusWidget()
+    qtbot.addWidget(widget)
+    widget.on_parked_changed(3)
+    assert widget.text() == "CK OPS ✓ ⚠ 3 parked"
+    widget.on_materials_lost_changed(1)
+    assert widget.text() == "CK OPS ✓ ⚠ 3 parked ⚠ materials not sent"
+    widget.on_parked_changed(0)
+    assert widget.text() == "CK OPS ✓ ⚠ materials not sent"

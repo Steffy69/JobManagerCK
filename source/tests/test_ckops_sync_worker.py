@@ -584,3 +584,88 @@ def test_all_lines_bad_sends_null_and_counts(store):
     (event,) = outbox.pending()
     assert event["materials"] is None
     assert outbox.materials_lost_count() == 1
+
+
+# ---------------------------------------------------------------------------
+# server budget of new materials per batch (audit r4-1)
+# ---------------------------------------------------------------------------
+
+
+class BudgetSession:
+    """Fake CK OPS ingest: max 200 new material codes per batch, like
+    ``backend/app/api/ingest.py`` (rejected event adds nothing)."""
+
+    def __init__(self):
+        self.known = set()
+        self.bodies = []
+
+    def post(self, url, json=None, headers=None, timeout=None,
+             allow_redirects=True):
+        self.bodies.append(json["events"])
+        added_total = 0
+        out = []
+        for event in json["events"]:
+            codes = {m["code"] for m in event.get("materials") or []}
+            new = codes - self.known
+            if added_total + len(new) > 200:
+                out.append({"event_id": event["event_id"], "status": "rejected",
+                            "detail": ckops_client.DETAIL_BATCH_BUDGET})
+                continue
+            added_total += len(new)
+            self.known |= new
+            out.append({"event_id": event["event_id"], "status": "applied",
+                        "detail": ""})
+        return _Resp({"results": out})
+
+
+class _Resp:
+    status_code = 200
+
+    def __init__(self, body):
+        self._body = body
+
+    def json(self):
+        return self._body
+
+
+def _named_event(n, names):
+    materials = [{**_MATERIAL, "code": f"M{n:03d}-{i:03d}"} for i in range(names)]
+    return build_event("files_ready", f"job/{n:04d}", f"Job {n}",
+                       occurred_at=TS, event_id=f"ev-{n:04d}",
+                       materials=materials)
+
+
+def _budget_worker(store):
+    outbox, stages = store
+    session = BudgetSession()
+    client = ckops_client.CkopsClient("http://ckops.test", "k", session=session)
+    worker = CkopsSyncWorker(client, outbox, stages, clock=FakeClock())
+    return worker, session
+
+
+def test_backlog_over_batch_budget_is_all_applied(store):
+    outbox, _stages = store
+    for n in range(11):
+        outbox.append(_named_event(n, 20))
+    worker, session = _budget_worker(store)
+
+    for _ in range(5):
+        worker._safe_send_cycle()
+
+    assert outbox.count() == 0
+    assert outbox.parked_count() == 0
+    assert outbox.materials_lost_count() == 0
+    assert len(session.known) == 220
+
+
+def test_single_event_over_budget_is_sent_without_materials(store):
+    outbox, _stages = store
+    outbox.append(_named_event(1, 250))
+    worker, session = _budget_worker(store)
+
+    worker._safe_send_cycle()
+
+    assert outbox.count() == 0
+    assert outbox.parked_count() == 0
+    assert outbox.materials_lost_count() == 1
+    assert session.bodies[-1][0]["materials"] is None

@@ -13,6 +13,8 @@ Response                   Result
 =========================  ===============================================
 200 ``applied/duplicate``  remove the event
 200 ``rejected``           park the event with the server ``detail``
+200 ``rejected`` budget    batch>1: keep it, outcome ``split``;
+                           single: park it, outcome ``rejected``
 200, event id missing      keep the event (sent again next cycle)
 401 / 403                  keep all, outcome ``auth_error``
 400 / 413 / 422, batch>1   keep all, outcome ``split`` (singles next cycle)
@@ -55,6 +57,11 @@ OUTCOME_AUTH_ERROR = "auth_error"
 OUTCOME_SPLIT = "split"
 OUTCOME_REJECTED = "rejected"
 OUTCOME_RETRY = "retry"
+
+#: Server ``detail`` when a batch adds more new materials than the server
+#: allows (``DETAIL_TOO_MANY_MATERIALS`` in CK OPS ``api/ingest.py``). The
+#: event is fine on its own, so it is sent again alone, not parked.
+DETAIL_BATCH_BUDGET = "too many new materials in one batch"
 
 _REMOVE_STATUSES = frozenset({"applied", "duplicate"})
 _PARK_STATUS = "rejected"
@@ -197,6 +204,7 @@ class CkopsClient:
         sent_ids = set(_event_ids(batch))
         remove: set = set()
         parked: list = []
+        over_budget: list = []
         for item in results:
             if not isinstance(item, dict):
                 continue
@@ -208,6 +216,9 @@ class CkopsClient:
                 remove.add(event_id)
             elif status == _PARK_STATUS:
                 detail = str(item.get("detail") or "rejected")
+                if detail == DETAIL_BATCH_BUDGET and len(batch) > 1:
+                    over_budget.append(event_id)
+                    continue
                 parked.append((event_id, detail))
                 logger.warning(
                     "CK OPS rejected event %s: %s", event_id, detail
@@ -219,6 +230,27 @@ class CkopsClient:
                     event_id,
                 )
 
+        if over_budget:
+            logger.warning(
+                "CK OPS batch budget for new materials used up; "
+                "%d event(s) kept and sent one by one next cycle",
+                len(over_budget),
+            )
+            return SendResult(
+                outcome=OUTCOME_SPLIT,
+                remove_ids=frozenset(remove),
+                parked=tuple(parked),
+                status_code=200,
+                detail=DETAIL_BATCH_BUDGET,
+            )
+        if len(batch) == 1 and parked and parked[0][1] == DETAIL_BATCH_BUDGET:
+            # Over the budget alone: the worker resends it without materials.
+            return SendResult(
+                outcome=OUTCOME_REJECTED,
+                parked=tuple(parked),
+                status_code=200,
+                detail=DETAIL_BATCH_BUDGET,
+            )
         parked_ids = {p[0] for p in parked}
         missing = sent_ids - remove - parked_ids
         if missing:

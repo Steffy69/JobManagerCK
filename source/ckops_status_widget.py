@@ -20,6 +20,7 @@ TEXT_OK = "CK OPS ✓"
 TEXT_PENDING = "CK OPS: {n} pending"
 TEXT_OFFLINE = "CK OPS offline ({n})"
 TEXT_AUTH_ERROR = "CK OPS key rejected"
+TEXT_PARKED = " ⚠ {n} parked"
 TEXT_MATERIALS_LOST = " ⚠ materials not sent"
 
 
@@ -92,6 +93,8 @@ class CkopsStatusWidget(QLabel):
 
     def _repaint(self) -> None:
         text = status_text(self._state, self._pending)
+        if self._parked > 0:
+            text += TEXT_PARKED.format(n=self._parked)
         if self._materials_lost > 0:
             text += TEXT_MATERIALS_LOST
         self.setText(text)

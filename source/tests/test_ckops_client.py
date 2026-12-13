@@ -355,3 +355,57 @@ def test_3xx_keeps_all_and_logs_redirect(status, caplog):
     assert result.status_code == status
     assert not result.remove_ids and not result.parked
     assert "redirect" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# server batch budget for new materials (audit r4-1)
+# ---------------------------------------------------------------------------
+
+
+BUDGET = ckops_client.DETAIL_BATCH_BUDGET
+
+
+def test_budget_rejection_in_batch_is_kept_and_splits():
+    body = results(
+        ("id-1", "applied", ""),
+        ("id-2", "rejected", BUDGET),
+        ("id-3", "rejected", "unknown job"),
+    )
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(200, body)))
+
+    result = client.send([ev(1), ev(2), ev(3)])
+
+    assert result.outcome == ckops_client.OUTCOME_SPLIT
+    assert result.remove_ids == frozenset({"id-1"})
+    assert result.parked == (("id-3", "unknown job"),)
+
+
+def test_budget_rejection_of_single_event_is_rejected():
+    body = results(("id-1", "rejected", BUDGET))
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(200, body)))
+
+    result = client.send([ev(1)])
+
+    assert result.outcome == ckops_client.OUTCOME_REJECTED
+    assert result.parked == (("id-1", BUDGET),)
+    assert result.detail == BUDGET
+
+
+def test_budget_detail_matches_ck_ops_backend():
+    """Contract: the detail string must match the CK OPS ingest API."""
+    import os
+    import re
+
+    assert BUDGET == "too many new materials in one batch"
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    ingest = os.environ.get("CKOPS_INGEST_PY") or os.path.join(
+        os.path.dirname(repo), "CK OPS", "Continental-Kitchens",
+        "backend", "app", "api", "ingest.py",
+    )
+    if not os.path.exists(ingest):
+        pytest.skip("CK OPS backend not checked out next to JobManagerCK")
+    with open(ingest, encoding="utf-8") as fh:
+        match = re.search(
+            r"^DETAIL_TOO_MANY_MATERIALS\s*=\s*['\"](.+?)['\"]", fh.read(), re.M
+        )
+    assert match and match.group(1) == BUDGET
