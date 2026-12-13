@@ -4,12 +4,15 @@ import ctypes
 import logging
 import os
 import shutil
-from collections import Counter
 from pathlib import Path
 
 from PyQt5.QtCore import QThread, pyqtSignal
 
-from transfer_common import describe_failure
+from transfer_common import (
+    describe_duplicates,
+    describe_failure,
+    find_duplicate_basenames,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,24 +37,6 @@ def detect_usb_drives() -> list[str]:
             drives.append(f"{letter}:")
     logger.debug("Detected USB drives: %s", drives)
     return drives
-
-
-def find_duplicate_basenames(paths: tuple[str, ...]) -> dict[str, list[str]]:
-    """Map each colliding basename to the full paths that share it.
-
-    The USB copy is FLAT — every file lands in the drive root — so two
-    ``.nc`` files with the same name in different job subfolders would
-    silently overwrite each other, and the CNC machine would mill from the
-    wrong program with no error anywhere. Callers must treat any collision
-    as a hard stop.
-    """
-    by_name: dict[str, list[str]] = {}
-    counts = Counter(Path(p).name for p in paths)
-    for path in paths:
-        name = Path(path).name
-        if counts[name] > 1:
-            by_name.setdefault(name, []).append(path)
-    return by_name
 
 
 class USBTransferThread(QThread):
@@ -107,16 +92,14 @@ class USBTransferThread(QThread):
 
             duplicates = find_duplicate_basenames(self._nc_files)
             if duplicates:
-                lines = []
-                for name, paths in sorted(duplicates.items()):
-                    lines.append(f"{name}:")
-                    lines.extend(f"    {p}" for p in paths)
+                # Always a hard stop, even for identical copies: the
+                # operator must see that a job holds the program twice.
                 self.finished.emit(
                     False,
                     "Cannot copy — two or more NC files share the same "
-                    "name and would overwrite each other on the USB "
-                    "drive.\nRename these on the S: drive first:\n\n"
-                    + "\n".join(lines),
+                    "name (case is ignored) and would overwrite each other "
+                    "on the USB drive.\nRename these on the S: drive "
+                    "first:\n\n" + describe_duplicates(duplicates),
                 )
                 return
 

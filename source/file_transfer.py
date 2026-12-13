@@ -24,7 +24,12 @@ from pathlib import Path
 
 from PyQt5.QtCore import QThread, pyqtSignal
 
-from transfer_common import describe_failure, files_identical
+from transfer_common import (
+    describe_duplicates,
+    describe_failure,
+    files_identical,
+    find_conflicting_basenames,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +144,21 @@ class FileTransferThread(QThread):
             unreachable = self._check_sources_reachable()
             if unreachable is not None:
                 self.finished.emit(False, unreachable)
+                return
+
+            conflicts = {
+                **find_conflicting_basenames(self._mdb_files),
+                **find_conflicting_basenames(self._wmf_files),
+            }
+            if conflicts:
+                self.finished.emit(
+                    False,
+                    "Cannot transfer — two or more files share the same "
+                    "name (case is ignored) but have different content, "
+                    "and would overwrite each other. Nothing was changed."
+                    "\nRename or remove these on the S: drive first:\n\n"
+                    + describe_duplicates(conflicts),
+                )
                 return
 
             label_dir = self._dest_base / "Label Data"

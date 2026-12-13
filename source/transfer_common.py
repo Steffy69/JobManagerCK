@@ -8,7 +8,10 @@ always preserved in the log by the caller's ``logger.exception``.
 
 from __future__ import annotations
 
+import filecmp
 import os
+from collections import Counter
+from pathlib import Path
 
 # Windows error codes that mean "the network path went away".
 _NETWORK_WINERRORS = {
@@ -60,3 +63,51 @@ def files_identical(src: str, dst: str) -> bool:
         src_stat.st_size == dst_stat.st_size
         and abs(src_stat.st_mtime - dst_stat.st_mtime) < 2.0
     )
+
+
+def find_duplicate_basenames(paths: tuple[str, ...]) -> dict[str, list[str]]:
+    """Map each colliding basename to the full paths that share it.
+
+    The transfers copy FLAT — every file lands in one folder — so two
+    files with the same name in different job subfolders would silently
+    overwrite each other. The match ignores case because FAT32, exFAT and
+    NTFS do: ``A.nc`` and ``a.NC`` become one file on the target.
+    """
+    counts = Counter(Path(p).name.casefold() for p in paths)
+    by_key: dict[str, list[str]] = {}
+    for path in paths:
+        key = Path(path).name.casefold()
+        if counts[key] > 1:
+            by_key.setdefault(key, []).append(path)
+    # Key the result by the first path's real name so messages keep its case.
+    return {Path(group[0]).name: group for group in by_key.values()}
+
+
+def find_conflicting_basenames(paths: tuple[str, ...]) -> dict[str, list[str]]:
+    """Like ``find_duplicate_basenames`` but ignore byte-identical copies.
+
+    A same-name copy is harmless when every copy has the same content.
+    Content is compared byte for byte (not size + mtime) so a different
+    file can never pass. An unreadable file counts as a conflict.
+    """
+    conflicts: dict[str, list[str]] = {}
+    for name, group in find_duplicate_basenames(paths).items():
+        try:
+            same = all(
+                filecmp.cmp(group[0], other, shallow=False)
+                for other in group[1:]
+            )
+        except OSError:
+            same = False
+        if not same:
+            conflicts[name] = group
+    return conflicts
+
+
+def describe_duplicates(duplicates: dict[str, list[str]]) -> str:
+    """Format a name -> paths map as an indented list for the operator."""
+    lines: list[str] = []
+    for name, paths in sorted(duplicates.items()):
+        lines.append(f"{name}:")
+        lines.extend(f"    {p}" for p in paths)
+    return "\n".join(lines)

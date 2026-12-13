@@ -127,3 +127,31 @@ def test_cancel_reports_progress(_qapp, tmp_path) -> None:
     assert success is False
     assert "Cancelled" in message
     assert "copied 1 of 2" in message
+
+
+# ---------------------------------------------------------------------------
+# Case-insensitive collisions (USB/FAT32/exFAT/NTFS ignore case)
+# ---------------------------------------------------------------------------
+
+
+def test_detects_case_variant_names() -> None:
+    dupes = find_duplicate_basenames(
+        ("/job/a/Smith_WHMR_0001.nc", "/job/b/smith_whmr_0001.NC")
+    )
+    assert len(dupes) == 1
+    (paths,) = dupes.values()
+    assert sorted(paths) == [
+        "/job/a/Smith_WHMR_0001.nc",
+        "/job/b/smith_whmr_0001.NC",
+    ]
+
+
+def test_case_variant_names_hard_stop(_qapp, tmp_path) -> None:
+    nc = _make_nc(tmp_path, ["a/Smith_0001.nc", "b/smith_0001.NC"])
+
+    target, finished = _run(tmp_path, nc)
+
+    success, message = finished[0]
+    assert success is False
+    assert "Smith_0001.nc" in message and "smith_0001.NC" in message
+    assert list(target.iterdir()) == []

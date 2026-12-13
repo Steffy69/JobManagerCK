@@ -134,3 +134,59 @@ def test_cancel_during_staging_keeps_old_data(_qapp, tmp_path) -> None:
     assert finished[0][0] is False
     assert "Cancelled" in finished[0][1]
     assert sorted(p.name for p in label_dir.iterdir()) == ["old.mdb"]
+
+
+# ---------------------------------------------------------------------------
+# Same-name sources in different subfolders (the copy is flat)
+# ---------------------------------------------------------------------------
+
+
+def _write(tmp_path, rel, text):
+    p = tmp_path / "src" / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    return str(p)
+
+
+def test_different_same_name_mdb_files_stop_transfer(_qapp, tmp_path) -> None:
+    mdb = (
+        _write(tmp_path, "sub1/Labels.mdb", "first"),
+        _write(tmp_path, "sub2/labels.MDB", "second"),
+    )
+    label_dir = tmp_path / "CADCode" / "Label Data"
+    label_dir.mkdir(parents=True)
+    (label_dir / "old.mdb").write_text("precious")
+
+    dest, finished = _run(tmp_path, mdb, ())
+
+    success, message = finished[0]
+    assert success is False
+    assert mdb[0] in message and mdb[1] in message
+    assert sorted(p.name for p in label_dir.iterdir()) == ["old.mdb"]
+
+
+def test_different_same_name_wmf_files_stop_transfer(_qapp, tmp_path) -> None:
+    mdb = (_write(tmp_path, "a.mdb", "mdb"),)
+    wmf = (
+        _write(tmp_path, "sub1/P1.wmf", "one"),
+        _write(tmp_path, "sub2/P1.wmf", "two"),
+    )
+
+    dest, finished = _run(tmp_path, mdb, wmf)
+
+    success, message = finished[0]
+    assert success is False
+    assert wmf[0] in message and wmf[1] in message
+    assert not (dest / "Pix").exists() or list((dest / "Pix").iterdir()) == []
+
+
+def test_identical_same_name_mdb_files_pass(_qapp, tmp_path) -> None:
+    mdb = (
+        _write(tmp_path, "sub1/Labels.mdb", "same"),
+        _write(tmp_path, "sub2/Labels.mdb", "same"),
+    )
+
+    dest, finished = _run(tmp_path, mdb, ())
+
+    assert finished[0][0] is True
+    assert (dest / "Label Data" / "Labels.mdb").read_text() == "same"
