@@ -23,7 +23,9 @@ CabMaster error value such as ``#ERR!``; their tape is not in
 
 Server limits (CK OPS ``schemas/ingest.py``) are applied when an event is
 built: ``raw_name`` (material and edge tape) is cut to
-``MAX_RAW_NAME_CHARS``; more than ``MAX_EDGE_TAPES_PER_MATERIAL`` edge tapes
+``MAX_RAW_NAME_CHARS`` and ``description`` to ``MAX_DESCRIPTION_CHARS``; a
+line whose ``code`` is over ``MAX_CODE_CHARS`` is dropped with a log warning
+(a cut code could match the wrong stock item); more than ``MAX_EDGE_TAPES_PER_MATERIAL`` edge tapes
 keeps the longest ones (``length_mm``; null counts as shortest), in their
 first order, with a log warning. ``validate_event`` rejects lines over the
 limits, so a hand-made event cannot get a 422 for the whole batch.
@@ -73,9 +75,14 @@ MATERIAL_KEYS: frozenset[str] = frozenset({
 OPTIONAL_MATERIAL_KEYS: frozenset[str] = frozenset({"raw_name", "edge_tapes", "edges_incomplete"})
 EDGE_TAPE_KEYS: frozenset[str] = frozenset({"raw_name", "edges", "length_mm"})
 _MATERIAL_DIMENSION_KEYS = ("thickness_mm", "width_mm", "length_mm")
-# CK OPS server limits (backend/app/schemas/ingest.py).
+# CK OPS server limits (backend/app/schemas/ingest.py). Over-limit values
+# get a 422 and park the event, so the client must never send them.
 MAX_RAW_NAME_CHARS = 200
 MAX_EDGE_TAPES_PER_MATERIAL = 50
+MAX_CODE_CHARS = 100
+MAX_DESCRIPTION_CHARS = 1000
+MAX_SHEETS_PER_LINE = 500
+MAX_MATERIALS_PER_EVENT = 500
 
 # Fixed namespace so a (ref, stage) pair always gives the same event_id.
 # A replay after a lost stage record is then a server-side "duplicate".
@@ -142,12 +149,24 @@ def build_event(
         "stage": stage,
         "occurred_at": occurred_at if occurred_at is not None else _now_iso(),
         "materials": None if materials is None
-        else [_copy_material(m) for m in materials],
+        else [_copy_material(m) for m in materials if not _code_too_long(m)],
     }
     errors = validate_event(event)
     if errors:
         raise ValueError("invalid CK OPS event: " + "; ".join(errors))
     return event
+
+
+def _code_too_long(material: Any) -> bool:
+    """True for a line whose code the server refuses; logs a warning."""
+    code = material.get("code") if isinstance(material, dict) else None
+    if isinstance(code, str) and len(code) > MAX_CODE_CHARS:
+        logger.warning(
+            "CK OPS material dropped: code is %d chars (max %d): %.60s...",
+            len(code), MAX_CODE_CHARS, code,
+        )
+        return True
+    return False
 
 
 def _cut_raw_name(item: dict[str, Any]) -> dict[str, Any]:
@@ -181,6 +200,9 @@ def _copy_material(material: Any) -> Any:
     if not isinstance(material, dict):
         return material
     copy = _cut_raw_name(material)
+    description = copy.get("description")
+    if isinstance(description, str) and len(description) > MAX_DESCRIPTION_CHARS:
+        copy["description"] = description[:MAX_DESCRIPTION_CHARS]
     tapes = copy.get("edge_tapes")
     if isinstance(tapes, list):
         copied = [_cut_raw_name(t) if isinstance(t, dict) else t for t in tapes]
@@ -219,13 +241,17 @@ def _validate_material(index: int, material: Any) -> list[str]:
         if extra:
             errors.append(f"{prefix} unknown keys {extra}")
     code = material.get("code")
-    if not isinstance(code, str) or not code:
-        errors.append(f"{prefix}.code must be a non-empty string")
-    if not isinstance(material.get("description"), str):
-        errors.append(f"{prefix}.description must be a string")
+    if not isinstance(code, str) or not code or len(code) > MAX_CODE_CHARS:
+        errors.append(f"{prefix}.code must be a non-empty string of at most {MAX_CODE_CHARS} chars")
+    description = material.get("description")
+    if not isinstance(description, str) or len(description) > MAX_DESCRIPTION_CHARS:
+        errors.append(f"{prefix}.description must be a string of at most {MAX_DESCRIPTION_CHARS} chars")
     sheets = material.get("sheets")
-    if not isinstance(sheets, int) or isinstance(sheets, bool) or sheets < 1:
-        errors.append(f"{prefix}.sheets must be an integer >= 1")
+    if (
+        not isinstance(sheets, int) or isinstance(sheets, bool)
+        or not 1 <= sheets <= MAX_SHEETS_PER_LINE
+    ):
+        errors.append(f"{prefix}.sheets must be an integer from 1 to {MAX_SHEETS_PER_LINE}")
     for key in _MATERIAL_DIMENSION_KEYS:
         value = material.get(key)
         if value is not None and (not _is_number(value) or value <= 0):
@@ -281,6 +307,8 @@ def _validate_materials(stage: Any, materials: Any) -> list[str]:
     if not isinstance(materials, list):
         return ["materials must be a list or null"]
     errors: list[str] = []
+    if len(materials) > MAX_MATERIALS_PER_EVENT:
+        errors.append(f"materials must have at most {MAX_MATERIALS_PER_EVENT} items")
     for index, material in enumerate(materials):
         errors.extend(_validate_material(index, material))
     return errors

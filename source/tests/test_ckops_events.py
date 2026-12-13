@@ -237,3 +237,66 @@ def test_build_event_copies_edge_tapes():
     event = build_event("files_ready", "a/b", "Job", materials=[material])
     tapes[0]["edges"] = 99
     assert event["materials"][0]["edge_tapes"] == [{"raw_name": "T", "edges": 2, "length_mm": 10.0}]
+
+
+# -- server field limits (CK OPS backend/app/schemas/ingest.py) -------------
+
+
+def test_build_event_cuts_long_description():
+    event = build_event("files_ready", "a/b", "Job",
+                        materials=[_material(description="d" * 1509)])
+    assert event["materials"][0]["description"] == "d" * 1000
+
+
+def test_build_event_drops_line_with_long_code(caplog):
+    long_code = "C" * 150
+    with caplog.at_level("WARNING", logger="ckops_events"):
+        event = build_event("files_ready", "a/b", "Job",
+                            materials=[_material(code=long_code), _material()])
+    assert [m["code"] for m in event["materials"]] == ["WHMR16"]
+    assert any("code" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"materials": [_material(code="C" * 101)]},
+    {"materials": [_material(description="d" * 1001)]},
+    {"materials": [_material(sheets=501)]},
+    {"materials": [_material()] * 501},
+])
+def test_validate_rejects_values_over_server_limits(overrides):
+    assert validate_event(_valid_event(**overrides)) != ()
+
+
+def test_validate_accepts_values_at_server_limits():
+    material = _material(code="C" * 100, description="d" * 1000, sheets=500)
+    assert validate_event(_valid_event(materials=[material] * 500)) == ()
+
+
+def test_limits_match_ckops_ingest_schema():
+    import os
+    import re
+
+    import ckops_events
+
+    schema = os.path.join(
+        os.path.dirname(__file__), "..", "..", "..",
+        "CK OPS", "Continental-Kitchens", "backend", "app", "schemas", "ingest.py",
+    )
+    if not os.path.exists(schema):
+        pytest.skip("CK OPS repo not checked out next to JobManagerCK")
+    with open(schema, encoding="utf-8") as handle:
+        text = handle.read()
+
+    def constant(name):
+        return int(re.search(rf"^{name} = ([\d_]+)", text, re.M).group(1).replace("_", ""))
+
+    def field_max(field):
+        match = re.search(rf"^    {field}: [^\n]*max_length=(\d+)", text, re.M)
+        return int(match.group(1))
+
+    assert ckops_events.MAX_MATERIALS_PER_EVENT == constant("MAX_MATERIALS_PER_EVENT")
+    assert ckops_events.MAX_SHEETS_PER_LINE == constant("MAX_SHEETS_PER_LINE")
+    assert ckops_events.MAX_EDGE_TAPES_PER_MATERIAL == constant("MAX_EDGE_TAPES_PER_MATERIAL")
+    assert ckops_events.MAX_CODE_CHARS == field_max("code")
+    assert ckops_events.MAX_DESCRIPTION_CHARS == field_max("description")
+    assert ckops_events.MAX_RAW_NAME_CHARS == field_max("raw_name")

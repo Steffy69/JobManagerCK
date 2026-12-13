@@ -349,6 +349,25 @@ class CkopsSyncWorker(QThread):
                 return
 
     def _send(self, batch: list) -> "ckops_client.SendResult":
+        """Send ``batch``. When the server refuses (400/413/422) a single
+        event that has materials, send it once more with ``materials`` null,
+        so bad material data cannot keep the stage from CK OPS. The outbox
+        keeps the original event until the result is applied."""
+        result = self._send_raw(batch)
+        if (
+            result.outcome == ckops_client.OUTCOME_REJECTED
+            and len(batch) == 1
+            and batch[0].get("materials") is not None
+        ):
+            logger.warning(
+                "CK OPS refused materials for %s (%s); sending without materials",
+                batch[0].get("jmck_ref"),
+                result.detail,
+            )
+            result = self._send_raw([{**batch[0], "materials": None}])
+        return result
+
+    def _send_raw(self, batch: list) -> "ckops_client.SendResult":
         try:
             return self._client.send(batch)
         except Exception:  # noqa: BLE001 - client bug must not kill sync

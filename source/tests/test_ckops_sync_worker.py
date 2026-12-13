@@ -456,3 +456,77 @@ def test_worker_signals_exist():
     assert hasattr(CkopsSyncWorker, "pendingChanged")
     assert hasattr(CkopsSyncWorker, "parkedChanged")
     assert hasattr(CkopsSyncWorker, "stateChanged")
+
+
+# ---------------------------------------------------------------------------
+# refused materials: one resend without materials before parking
+# ---------------------------------------------------------------------------
+
+
+_MATERIAL = {"code": "WHMR16", "description": "White HMR", "sheets": 2,
+             "thickness_mm": 16, "width_mm": 1830, "length_mm": 3600}
+
+
+def _files_ready_event():
+    return build_event("files_ready", "job/0001", "Job 1", occurred_at=TS,
+                       event_id="ev-fr", materials=[dict(_MATERIAL)])
+
+
+def _refused(batch):
+    event_id = batch[0]["event_id"]
+    return SendResult(outcome=ckops_client.OUTCOME_REJECTED,
+                      parked=((event_id, "HTTP 422"),), status_code=422)
+
+
+def _materials_worker(store, responses):
+    outbox, stages = store
+    sent = []
+
+    def responder(batch, n):
+        sent.append([dict(e) for e in batch])
+        return responses[n - 1](batch)
+
+    worker = CkopsSyncWorker(FakeClient(responder), outbox, stages,
+                             clock=FakeClock())
+    return worker, sent
+
+
+def test_refused_materials_resent_once_without_materials(store):
+    outbox, _stages = store
+    event = _files_ready_event()
+    outbox.append(event)
+    worker, sent = _materials_worker(store, [_refused, ok_all])
+
+    worker._apply([event], worker._send([event]))
+
+    assert len(sent) == 2
+    assert sent[0][0]["materials"] == [_MATERIAL]
+    assert sent[1][0]["materials"] is None
+    assert sent[1][0]["event_id"] == "ev-fr"
+    assert outbox.count() == 0
+    assert outbox.parked_count() == 0
+
+
+def test_second_refusal_parks_event(store):
+    outbox, _stages = store
+    event = _files_ready_event()
+    outbox.append(event)
+    worker, sent = _materials_worker(store, [_refused, _refused])
+
+    worker._apply([event], worker._send([event]))
+
+    assert len(sent) == 2
+    assert outbox.count() == 0
+    assert outbox.parked_count() == 1
+
+
+def test_refused_event_without_materials_is_not_resent(store):
+    outbox, _stages = store
+    event = make_event(1)
+    outbox.append(event)
+    worker, sent = _materials_worker(store, [_refused, ok_all])
+
+    worker._apply([event], worker._send([event]))
+
+    assert len(sent) == 1
+    assert outbox.parked_count() == 1
