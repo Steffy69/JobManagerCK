@@ -302,11 +302,8 @@ class CkopsSyncWorker(QThread):
         event, lost_reason = self._build(request, materials)
         if event is None:
             return
-        stored = self._append(event)
-        if stored is None:
+        if not self._append(event):
             return
-        if stored is not event:
-            lost_reason = "CK OPS outbox full; sent without materials"
         if lost_reason:
             self._note_materials_lost(ref, lost_reason)
         try:
@@ -400,9 +397,9 @@ class CkopsSyncWorker(QThread):
         except Exception:  # noqa: BLE001 - the record is display only
             logger.exception("CK OPS materials-lost record failed for %s", ref)
 
-    def _append(self, event: dict) -> Optional[dict]:
-        """Queue ``event``. Returns the event that was stored (a copy without
-        materials when the outbox was full), or None when nothing was."""
+    def _append(self, event: dict) -> bool:
+        """Queue ``event`` (in the refused file when the outbox is full).
+        Returns False when it was not kept, so the stage is not marked."""
         try:
             result = self._outbox.append(event)
         except OutboxFull:
@@ -413,43 +410,40 @@ class CkopsSyncWorker(QThread):
                 event.get("jmck_ref"),
                 exc,
             )
-            return None
+            return False
         if result is False:
             # Same event_id already pending: the stage is queued already.
             logger.debug(
                 "CK OPS event already pending for %s", event.get("jmck_ref")
             )
-        return event
+        return True
 
-    def _append_full(self, event: dict) -> Optional[dict]:
-        """Outbox full: queue the event without materials (it may use the
-        reserved space), else keep it in the refused file."""
-        ref = event.get("jmck_ref")
-        small = {**event, "materials": None}
+    def _append_full(self, event: dict) -> bool:
+        """Outbox full. ``files_ready`` is not kept: the stage stays unmarked,
+        so the next scan sends it again with its materials. Other stages
+        are not found again by a scan, so they go to the refused file."""
+        ref, stage = event.get("jmck_ref"), event.get("stage")
+        if stage == STAGE_FILES_READY:
+            logger.warning(
+                "CK OPS outbox full; %s for %s not queued, next scan tries again",
+                stage, ref,
+            )
+            return False
         try:
-            if event.get("materials") is not None:
-                try:
-                    self._outbox.append(small)
-                    logger.warning(
-                        "CK OPS outbox full; %s queued without materials", ref
-                    )
-                    return small
-                except OutboxFull:
-                    pass
-            if self._outbox.refuse(small):
+            if self._outbox.refuse(event):
                 logger.warning(
                     "CK OPS outbox full; %s for %s kept in the refused file",
-                    event.get("stage"), ref,
+                    stage, ref,
                 )
-                return small if event.get("materials") is not None else event
+                return True
         except Exception:  # noqa: BLE001 - disk error
-            logger.exception("CK OPS could not keep %s for %s", event.get("stage"), ref)
-            return None
+            logger.exception("CK OPS could not keep %s for %s", stage, ref)
+            return False
         logger.error(
             "CK OPS outbox and refused file full; %s for %s not queued",
-            event.get("stage"), ref,
+            stage, ref,
         )
-        return None
+        return False
 
     # ------------------------------------------------------------------
     # send
@@ -523,9 +517,11 @@ class CkopsSyncWorker(QThread):
             "%s for %s; sending without materials", reason, batch[0].get("jmck_ref")
         )
         result = self._send_raw([{**batch[0], "materials": None}])
+        # Only "applied" is a loss: "duplicate" means the server already
+        # had the event, possibly with its materials.
         if (
             result.outcome == ckops_client.OUTCOME_OK
-            and event_id in result.remove_ids
+            and event_id in result.applied_ids
         ):
             self._note_materials_lost(
                 str(batch[0].get("jmck_ref")), f"{reason}; sent without materials"

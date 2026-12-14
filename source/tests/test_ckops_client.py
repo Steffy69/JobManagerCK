@@ -133,6 +133,7 @@ def test_200_applied_and_duplicate_are_removed():
     assert result.outcome == ckops_client.OUTCOME_OK
     assert result.is_success
     assert result.remove_ids == frozenset({"id-1", "id-2"})
+    assert result.applied_ids == frozenset({"id-1"})
     assert result.parked == ()
     assert result.status_code == 200
 
@@ -465,6 +466,87 @@ def test_answer_past_deadline_is_retry(monkeypatch):
     result = client.send([ev(1)])
     assert result.outcome == ckops_client.OUTCOME_RETRY
     assert response.closed
+
+
+class TrickleResponse:
+    """A 200 answer that sends one byte, then blocks until it is shut down
+    (like a server that sends 1 byte every 25 s)."""
+
+    def __init__(self):
+        self.status_code = 200
+        self.stopped = threading.Event()
+        self.closed = False
+        self.raw = self
+
+    def shutdown(self):
+        self.stopped.set()
+
+    def iter_content(self, chunk_size=1):
+        yield b"{"
+        if not self.stopped.wait(10):
+            yield b'"late": true}'
+            return
+        raise OSError("socket shut down")
+
+    def close(self):
+        self.closed = True
+
+
+def _send_in_thread(client, events):
+    out = []
+    worker = threading.Thread(target=lambda: out.append(client.send(events)))
+    worker.start()
+    worker.join(5)
+    return out
+
+
+def test_slow_answer_is_cut_at_the_deadline(monkeypatch):
+    monkeypatch.setattr(ckops_client, "ANSWER_DEADLINE_S", 0.2)
+    response = TrickleResponse()
+    client = CkopsClient(URL, KEY, session=FakeSession(response))
+
+    out = _send_in_thread(client, [ev(1)])
+
+    assert out, "send() blocked past the answer deadline"
+    assert response.stopped.is_set()
+    assert out[0].outcome == ckops_client.OUTCOME_RETRY
+    assert out[0].remove_ids == frozenset()
+    assert response.closed
+
+
+def test_trickling_server_is_cut_at_the_deadline(monkeypatch):
+    pytest.importorskip("requests")
+    monkeypatch.setattr(ckops_client, "ANSWER_DEADLINE_S", 0.5)
+    done = threading.Event()
+
+    class Trickle(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - http.server API
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            try:
+                while not done.wait(0.1):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+            except OSError:
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    server = _start_server(Trickle)
+    client = CkopsClient(f"http://127.0.0.1:{server.server_address[1]}", KEY)
+    try:
+        out = _send_in_thread(client, [ev(1)])
+    finally:
+        done.set()
+        client.close()
+        server.shutdown()
+
+    assert out, "send() blocked past the answer deadline"
+    assert out[0].outcome == ckops_client.OUTCOME_RETRY
+    assert out[0].remove_ids == frozenset()
 
 
 def test_error_answer_is_closed():

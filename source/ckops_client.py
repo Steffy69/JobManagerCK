@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import json
 import logging
-import time
+import threading
 import unicodedata
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
@@ -56,8 +56,9 @@ REQUEST_TIMEOUT = (5, 30)
 
 #: Largest answer body read; a bigger answer is a retry, never parsed.
 MAX_ANSWER_BYTES = 1024 * 1024
-#: Time budget to read the answer body, in seconds. It is checked between
-#: chunks, so one very slow chunk can still take up to the read timeout.
+#: Time budget to read the answer body, in seconds. At the deadline a timer
+#: shuts the socket down, so a server that sends a byte now and then cannot
+#: hold the worker longer than this.
 ANSWER_DEADLINE_S = 30.0
 #: Longest server text kept for the log and the parked file.
 MAX_DETAIL_CHARS = 200
@@ -93,6 +94,9 @@ class SendResult:
     ``remove_ids``
         Event ids the server stored (``applied`` or ``duplicate``). The
         outbox removes them.
+    ``applied_ids``
+        The part of ``remove_ids`` that the server stored with this request
+        (``applied``). A ``duplicate`` was stored by an earlier request.
     ``parked``
         ``(event_id, detail)`` pairs the outbox moves to the parked file.
     ``outcome``
@@ -107,6 +111,7 @@ class SendResult:
 
     outcome: str
     remove_ids: frozenset = frozenset()
+    applied_ids: frozenset = frozenset()
     parked: tuple = ()
     status_code: Optional[int] = None
     detail: str = ""
@@ -128,18 +133,47 @@ def safe_text(value: Any) -> str:
     return " ".join(cleaned.split())[:MAX_DETAIL_CHARS]
 
 
+def _abort_read(response: Any) -> None:
+    """Stop a blocked body read from another thread. ``shutdown()`` is the
+    urllib3 (2.3+) call that wakes a thread blocked in ``recv``."""
+    try:
+        shutdown = getattr(getattr(response, "raw", None), "shutdown", None)
+        if callable(shutdown):
+            shutdown()
+        else:
+            response.close()
+    except Exception:  # noqa: BLE001 - the read is then cut by the socket timeout
+        logger.debug("CK OPS answer abort failed", exc_info=False)
+
+
 def _read_capped(response: Any) -> Optional[bytes]:
     """Body bytes, or None when it is over ``MAX_ANSWER_BYTES`` or takes
     longer than ``ANSWER_DEADLINE_S``."""
-    deadline = time.monotonic() + ANSWER_DEADLINE_S
+    expired = threading.Event()
+
+    def expire() -> None:
+        expired.set()
+        _abort_read(response)
+
+    timer = threading.Timer(ANSWER_DEADLINE_S, expire)
+    timer.daemon = True
+    timer.start()
     chunks: list = []
     total = 0
-    for chunk in response.iter_content(chunk_size=64 * 1024):
-        total += len(chunk)
-        if total > MAX_ANSWER_BYTES or time.monotonic() > deadline:
+    try:
+        for chunk in response.iter_content(chunk_size=64 * 1024):
+            total += len(chunk)
+            if total > MAX_ANSWER_BYTES or expired.is_set():
+                return None
+            chunks.append(chunk)
+    except Exception:
+        if expired.is_set():
             return None
-        chunks.append(chunk)
-    return b"".join(chunks)
+        raise
+    finally:
+        timer.cancel()
+    # A shut-down socket can end the read early without an error.
+    return None if expired.is_set() else b"".join(chunks)
 
 
 def _is_read_timeout(exc: BaseException) -> bool:
@@ -265,6 +299,7 @@ class CkopsClient:
 
         sent_ids = set(_event_ids(batch))
         remove: set = set()
+        applied: set = set()
         parked: list = []
         over_budget: list = []
         for item in results:
@@ -276,6 +311,8 @@ class CkopsClient:
             status = item.get("status")
             if status in _REMOVE_STATUSES:
                 remove.add(event_id)
+                if status == "applied":
+                    applied.add(event_id)
             elif status == _PARK_STATUS:
                 detail = safe_text(item.get("detail") or "rejected") or "rejected"
                 if detail == DETAIL_BATCH_BUDGET and len(batch) > 1:
@@ -301,6 +338,7 @@ class CkopsClient:
             return SendResult(
                 outcome=OUTCOME_SPLIT,
                 remove_ids=frozenset(remove),
+                applied_ids=frozenset(applied),
                 parked=tuple(parked),
                 status_code=200,
                 detail=DETAIL_BATCH_BUDGET,
@@ -323,6 +361,7 @@ class CkopsClient:
         return SendResult(
             outcome=OUTCOME_OK,
             remove_ids=frozenset(remove),
+            applied_ids=frozenset(applied),
             parked=tuple(parked),
             status_code=200,
             detail=f"{len(remove)} stored, {len(parked)} rejected",

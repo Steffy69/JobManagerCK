@@ -56,11 +56,13 @@ class FakeClient:
 
 
 def ok_all(batch):
-    return SendResult(
-        outcome=OK,
-        remove_ids=frozenset(e["event_id"] for e in batch),
-        status_code=200,
-    )
+    ids = frozenset(e["event_id"] for e in batch)
+    return SendResult(outcome=OK, remove_ids=ids, applied_ids=ids, status_code=200)
+
+
+def duplicate_all(batch):
+    ids = frozenset(e["event_id"] for e in batch)
+    return SendResult(outcome=OK, remove_ids=ids, status_code=200)
 
 
 def make_event(n, stage="labels_printed"):
@@ -536,6 +538,37 @@ def test_refused_event_without_materials_is_not_resent(store):
     assert outbox.parked_count() == 1
 
 
+def test_null_resend_answered_duplicate_records_no_loss(store):
+    outbox, _stages = store
+    event = _files_ready_event()
+    outbox.append(event)
+    worker, sent = _materials_worker(store, [_refused, duplicate_all])
+
+    worker._apply([event], worker._send([event]))
+
+    assert len(sent) == 2
+    assert outbox.count() == 0
+    assert outbox.materials_lost_count() == 0
+
+
+def test_resend_recent_of_a_stored_event_records_no_loss(store):
+    outbox, _stages = store
+    event = _files_ready_event()
+    outbox.append(event)
+    worker, _sent = _materials_worker(
+        store, [_refused, ok_all, _refused, duplicate_all])
+    worker._apply([event], worker._send([event]))
+    assert outbox.materials_lost_count() == 1
+
+    worker.request_resend_recent()
+    worker._handle_resend_requests()
+    batch = outbox.pending(1)
+    worker._apply(batch, worker._send(batch))
+
+    assert outbox.count() == 0
+    assert outbox.materials_lost_count() == 1
+
+
 def test_null_resend_fires_materials_lost_signal(store):
     outbox, _stages = store
     event = _files_ready_event()
@@ -886,20 +919,30 @@ def _fill(outbox, monkeypatch, room):
     monkeypatch.setattr(ckops_outbox, "RESERVED_BYTES", 0)
 
 
-def test_full_outbox_queues_files_ready_without_materials(store, monkeypatch):
+def test_full_outbox_leaves_files_ready_for_the_next_scan(store, monkeypatch):
+    import ckops_outbox
+
     outbox, stages = store
     _fill(outbox, monkeypatch, room=400)
     materials = [{**_MATERIAL, "code": f"C{i:03d}"} for i in range(30)]
     worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock(),
                              materials_fn=lambda paths: (materials, []))
+    request = StageRequest("files_ready", "jobs/fr", "Job FR",
+                           nc_paths=("x.nc",))
 
-    worker._process(StageRequest("files_ready", "jobs/fr", "Job FR",
-                                 nc_paths=("x.nc",)))
+    worker._process(request)
+
+    assert [e["jmck_ref"] for e in outbox.pending()] == ["job/0900"]
+    assert outbox.refused_count() == 0
+    assert outbox.materials_lost_count() == 0
+    assert not stages.has("jobs/fr", "files_ready")
+
+    monkeypatch.setattr(ckops_outbox, "MAX_OUTBOX_BYTES", 10 * 1024 * 1024)
+    worker._process(request)  # the next scan, with space again
 
     event = outbox.pending()[-1]
     assert event["jmck_ref"] == "jobs/fr"
-    assert event["materials"] is None
-    assert outbox.materials_lost_count() == 1
+    assert len(event["materials"]) == 30
     assert stages.has("jobs/fr", "files_ready")
 
 
@@ -923,7 +966,7 @@ def test_full_outbox_keeps_labels_printed_in_refused_file(store, monkeypatch, qt
     qtbot.addWidget(widget)
     widget.on_state_changed("offline")
     widget.on_refused_changed(1)
-    assert widget.text() == "CK OPS outbox full - 1 not queued"
+    assert widget.text() == "CK OPS outbox full - 1 waiting"
 
     worker._safe_send_cycle()  # sends ev-0900 and frees the space
     clock.now = worker._next_send_at
