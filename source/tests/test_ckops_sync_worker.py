@@ -602,7 +602,7 @@ class BudgetSession:
         self.bodies = []
 
     def post(self, url, json=None, headers=None, timeout=None,
-             allow_redirects=True):
+             allow_redirects=True, stream=False):
         self.bodies.append(json["events"])
         added_total = 0
         out = []
@@ -626,8 +626,11 @@ class _Resp:
     def __init__(self, body):
         self._body = body
 
-    def json(self):
-        return self._body
+    def iter_content(self, chunk_size=1):
+        yield json.dumps(self._body).encode("utf-8")
+
+    def close(self):
+        pass
 
 
 def _named_event(n, names):

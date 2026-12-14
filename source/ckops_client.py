@@ -26,7 +26,9 @@ read timeout               keep all, outcome ``timeout`` (server reached)
 
 Security: the API key is sent only in the ``X-CKOPS-Key`` header. It is
 never logged, and request headers are never logged. Redirects are never
-followed, so the key cannot be re-sent to another host.
+followed, so the key cannot be re-sent to another host. The answer is
+untrusted: at most ``MAX_ANSWER_BYTES`` are read, and server text goes
+through ``safe_text`` before it is logged or parked.
 
 This runs on the sync worker thread only, never on the GUI thread.
 """
@@ -35,6 +37,8 @@ from __future__ import annotations
 
 import json
 import logging
+import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
@@ -49,6 +53,15 @@ API_KEY_HEADER = "X-CKOPS-Key"
 #: ``(connect, read)`` timeout in seconds for every request. Real 1.4 MB
 #: single events took up to 9 s on CK OPS.
 REQUEST_TIMEOUT = (5, 30)
+
+#: Largest answer body read; a bigger answer is a retry, never parsed.
+MAX_ANSWER_BYTES = 1024 * 1024
+#: Time budget to read the answer body, in seconds. It is checked between
+#: chunks, so one very slow chunk can still take up to the read timeout.
+ANSWER_DEADLINE_S = 30.0
+#: Longest server text kept for the log and the parked file.
+MAX_DETAIL_CHARS = 200
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
 
 #: Largest batch the server accepts.
 MAX_BATCH = 100
@@ -104,6 +117,31 @@ class SendResult:
         return self.outcome == OUTCOME_OK
 
 
+def safe_text(value: Any) -> str:
+    """Server text as one line of at most ``MAX_DETAIL_CHARS`` characters,
+    with control, format and line/paragraph separator characters removed."""
+    text = str(value)[: MAX_DETAIL_CHARS * 20]
+    cleaned = "".join(
+        " " if unicodedata.category(ch) in _HIDDEN_CATEGORIES else ch
+        for ch in text
+    )
+    return " ".join(cleaned.split())[:MAX_DETAIL_CHARS]
+
+
+def _read_capped(response: Any) -> Optional[bytes]:
+    """Body bytes, or None when it is over ``MAX_ANSWER_BYTES`` or takes
+    longer than ``ANSWER_DEADLINE_S``."""
+    deadline = time.monotonic() + ANSWER_DEADLINE_S
+    chunks: list = []
+    total = 0
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        total += len(chunk)
+        if total > MAX_ANSWER_BYTES or time.monotonic() > deadline:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _is_read_timeout(exc: BaseException) -> bool:
     """True when the server took the request but did not answer in time."""
     import requests
@@ -119,8 +157,8 @@ class CkopsClient:
     """Posts event batches to CK OPS.
 
     ``session`` is injectable for tests. It must have a ``post(url, json=,
-    headers=, timeout=)`` method that returns an object with
-    ``status_code`` and ``json()``. When it is ``None`` a
+    headers=, timeout=, allow_redirects=, stream=)`` method that returns an
+    object with ``status_code``, ``iter_content(chunk_size)`` and ``close()``. When it is ``None`` a
     ``requests.Session`` is created on first use (``requests`` is imported
     lazily so module import stays cheap in the frozen exe).
     """
@@ -177,7 +215,13 @@ class CkopsClient:
                 headers={API_KEY_HEADER: self._key},
                 timeout=REQUEST_TIMEOUT,
                 allow_redirects=False,
+                stream=True,
             )
+            try:
+                status = getattr(response, "status_code", None)
+                body = _read_capped(response) if status == 200 else b""
+            finally:
+                response.close()
         except Exception as exc:  # noqa: BLE001 - any transport error = retry
             # Log the exception type only: some transport errors repeat the
             # request, and the request carries the key in a header.
@@ -189,18 +233,23 @@ class CkopsClient:
                 detail=f"network: {type(exc).__name__}",
             )
 
-        status = getattr(response, "status_code", None)
         if status == 200:
-            return self._classify_ok(batch, response)
+            if body is None:
+                logger.warning("CK OPS answer too large or too slow; not read")
+                return SendResult(
+                    outcome=OUTCOME_RETRY, status_code=200,
+                    detail="answer too large",
+                )
+            return self._classify_ok(batch, body)
         return self._classify_error(batch, status)
 
     # ------------------------------------------------------------------
     # classification
     # ------------------------------------------------------------------
 
-    def _classify_ok(self, batch: list, response: Any) -> SendResult:
+    def _classify_ok(self, batch: list, raw: bytes) -> SendResult:
         try:
-            body = response.json()
+            body = json.loads(raw)
         except (ValueError, json.JSONDecodeError):
             logger.warning("CK OPS answered 200 with a body that is not JSON")
             return SendResult(
@@ -228,7 +277,7 @@ class CkopsClient:
             if status in _REMOVE_STATUSES:
                 remove.add(event_id)
             elif status == _PARK_STATUS:
-                detail = str(item.get("detail") or "rejected")
+                detail = safe_text(item.get("detail") or "rejected") or "rejected"
                 if detail == DETAIL_BATCH_BUDGET and len(batch) > 1:
                     over_budget.append(event_id)
                     continue
@@ -238,8 +287,8 @@ class CkopsClient:
                 )
             else:
                 logger.warning(
-                    "CK OPS returned unknown status %r for event %s",
-                    status,
+                    "CK OPS returned unknown status %s for event %s",
+                    safe_text(repr(status)),
                     event_id,
                 )
 

@@ -8,6 +8,7 @@ key must never appear in the log.
 from __future__ import annotations
 
 import http.server
+import json
 import logging
 import threading
 
@@ -21,15 +22,19 @@ KEY = "sekret-key-123456"
 
 
 class FakeResponse:
-    def __init__(self, status_code, body=None, bad_json=False):
+    def __init__(self, status_code, body=None, bad_json=False, raw=None):
         self.status_code = status_code
-        self._body = body
-        self._bad_json = bad_json
+        if raw is None:
+            raw = b"not json" if bad_json else json.dumps(body).encode("utf-8")
+        self._raw = raw
+        self.closed = False
 
-    def json(self):
-        if self._bad_json:
-            raise ValueError("not json")
-        return self._body
+    def iter_content(self, chunk_size=1):
+        for start in range(0, len(self._raw), chunk_size):
+            yield self._raw[start:start + chunk_size]
+
+    def close(self):
+        self.closed = True
 
 
 class FakeSession:
@@ -40,7 +45,8 @@ class FakeSession:
         self.calls = []
 
     def post(
-        self, url, json=None, headers=None, timeout=None, allow_redirects=True
+        self, url, json=None, headers=None, timeout=None, allow_redirects=True,
+        stream=False,
     ):
         self.calls.append(
             {
@@ -49,6 +55,7 @@ class FakeSession:
                 "headers": headers,
                 "timeout": timeout,
                 "allow_redirects": allow_redirects,
+                "stream": stream,
             }
         )
         item = self._responses.pop(0)
@@ -86,6 +93,7 @@ def test_request_shape_url_header_timeout():
     assert call["timeout"] == ckops_client.REQUEST_TIMEOUT
     assert call["json"] == {"events": [ev(1)]}
     assert call["allow_redirects"] is False
+    assert call["stream"] is True
 
 
 def test_empty_batch_makes_no_request():
@@ -432,3 +440,63 @@ def test_connect_timeout_stays_retry():
 
 def test_read_timeout_covers_slow_large_singles():
     assert ckops_client.REQUEST_TIMEOUT[1] >= 30
+
+
+# ---------------------------------------------------------------------------
+# answer size cap and safe detail text (audit r5-3)
+# ---------------------------------------------------------------------------
+
+
+def test_huge_answer_is_retry_and_not_parsed():
+    body = results(("id-1", "applied", "x" * 5_000_000))
+    response = FakeResponse(200, body)
+    client = CkopsClient(URL, KEY, session=FakeSession(response))
+    result = client.send([ev(1)])
+    assert result.outcome == ckops_client.OUTCOME_RETRY
+    assert result.detail == "answer too large"
+    assert result.remove_ids == frozenset()
+    assert response.closed
+
+
+def test_answer_past_deadline_is_retry(monkeypatch):
+    monkeypatch.setattr(ckops_client, "ANSWER_DEADLINE_S", -1)
+    response = FakeResponse(200, results(("id-1", "applied", "")))
+    client = CkopsClient(URL, KEY, session=FakeSession(response))
+    result = client.send([ev(1)])
+    assert result.outcome == ckops_client.OUTCOME_RETRY
+    assert response.closed
+
+
+def test_error_answer_is_closed():
+    response = FakeResponse(503)
+    CkopsClient(URL, KEY, session=FakeSession(response)).send([ev(1)])
+    assert response.closed
+
+
+def test_hostile_detail_is_one_short_line(caplog):
+    caplog.set_level(logging.WARNING)
+    detail = "bad\r\nFAKE LOG LINE \x1b[31mred\u202e\u2028" + "y" * 900_000
+    body = results(("id-1", "rejected", detail))
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(200, body)))
+    result = client.send([ev(1)])
+    ((_event_id, parked_detail),) = result.parked
+    assert len(parked_detail) <= 200
+    assert parked_detail.startswith("bad FAKE LOG LINE [31mred")
+    for text in (parked_detail, caplog.text):
+        for bad in ("\r", "\x1b", "\u202e", "\u2028"):
+            assert bad not in text
+    assert all(len(r.getMessage()) < 400 for r in caplog.records)
+
+
+def test_hostile_unknown_status_is_logged_short(caplog):
+    caplog.set_level(logging.WARNING)
+    body = {"results": [{"event_id": "id-1", "status": "\n" * 10 + "z" * 100_000}]}
+    client = CkopsClient(URL, KEY, session=FakeSession(FakeResponse(200, body)))
+    client.send([ev(1)])
+    assert all(len(r.getMessage()) < 400 for r in caplog.records)
+    assert "\n" not in caplog.records[-1].getMessage()
+
+
+def test_safe_text():
+    assert ckops_client.safe_text("a\r\n\tb\u200b c") == "a b c"
+    assert len(ckops_client.safe_text("x" * 1000)) == 200
