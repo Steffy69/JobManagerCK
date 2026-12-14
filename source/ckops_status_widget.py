@@ -15,11 +15,13 @@ from PyQt5.QtWidgets import QLabel
 STATE_OK = "ok"
 STATE_OFFLINE = "offline"
 STATE_AUTH_ERROR = "auth_error"
+STATE_NOT_ACCEPTED = "not_accepted"
 
 TEXT_OK = "CK OPS ✓"
 TEXT_PENDING = "CK OPS: {n} pending"
 TEXT_OFFLINE = "CK OPS offline ({n})"
 TEXT_AUTH_ERROR = "CK OPS key rejected"
+TEXT_NOT_ACCEPTED = "CK OPS: event not accepted ({n})"
 TEXT_PARKED = " ⚠ {n} parked"
 TEXT_MATERIALS_LOST = " ⚠ materials not sent"
 
@@ -30,6 +32,8 @@ def status_text(state: str, pending: int) -> str:
         return TEXT_AUTH_ERROR
     if state == STATE_OFFLINE:
         return TEXT_OFFLINE.format(n=pending)
+    if state == STATE_NOT_ACCEPTED:
+        return TEXT_NOT_ACCEPTED.format(n=pending)
     if pending > 0:
         return TEXT_PENDING.format(n=pending)
     return TEXT_OK

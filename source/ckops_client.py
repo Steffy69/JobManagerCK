@@ -20,6 +20,7 @@ Response                   Result
 400 / 413 / 422, batch>1   keep all, outcome ``split`` (singles next cycle)
 400 / 413 / 422, single    park the event, outcome ``rejected``
 3xx (never followed)       keep all, outcome ``retry``
+read timeout               keep all, outcome ``timeout`` (server reached)
 408 / 429 / 5xx / network  keep all, outcome ``retry``
 =========================  ===============================================
 
@@ -45,8 +46,9 @@ INGEST_PATH = "/api/ingest/jobmanagerck/events"
 #: Header that carries the API key.
 API_KEY_HEADER = "X-CKOPS-Key"
 
-#: ``(connect, read)`` timeout in seconds for every request.
-REQUEST_TIMEOUT = (5, 10)
+#: ``(connect, read)`` timeout in seconds for every request. Real 1.4 MB
+#: single events took up to 9 s on CK OPS.
+REQUEST_TIMEOUT = (5, 30)
 
 #: Largest batch the server accepts.
 MAX_BATCH = 100
@@ -57,6 +59,8 @@ OUTCOME_AUTH_ERROR = "auth_error"
 OUTCOME_SPLIT = "split"
 OUTCOME_REJECTED = "rejected"
 OUTCOME_RETRY = "retry"
+#: The server took the request but did not answer in time.
+OUTCOME_TIMEOUT = "timeout"
 
 #: Server ``detail`` when a batch adds more new materials than the server
 #: allows (``DETAIL_TOO_MANY_MATERIALS`` in CK OPS ``api/ingest.py``). The
@@ -79,7 +83,8 @@ class SendResult:
     ``parked``
         ``(event_id, detail)`` pairs the outbox moves to the parked file.
     ``outcome``
-        One of ``ok``, ``auth_error``, ``split``, ``rejected``, ``retry``.
+        One of ``ok``, ``auth_error``, ``split``, ``rejected``, ``retry``,
+        ``timeout``.
         Every event not in ``remove_ids`` or ``parked`` stays in the outbox.
     ``status_code``
         HTTP status, or ``None`` for a network error.
@@ -97,6 +102,13 @@ class SendResult:
     def is_success(self) -> bool:
         """True when the server answered 200 with a readable body."""
         return self.outcome == OUTCOME_OK
+
+
+def _is_read_timeout(exc: BaseException) -> bool:
+    """True when the server took the request but did not answer in time."""
+    import requests
+
+    return isinstance(exc, requests.exceptions.ReadTimeout)
 
 
 def _event_ids(events: Sequence[dict]) -> tuple:
@@ -173,7 +185,8 @@ class CkopsClient:
                 "CK OPS send failed (network): %s", type(exc).__name__
             )
             return SendResult(
-                outcome=OUTCOME_RETRY, detail=f"network: {type(exc).__name__}"
+                outcome=OUTCOME_TIMEOUT if _is_read_timeout(exc) else OUTCOME_RETRY,
+                detail=f"network: {type(exc).__name__}",
             )
 
         status = getattr(response, "status_code", None)

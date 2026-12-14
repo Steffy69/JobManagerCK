@@ -36,7 +36,12 @@ from typing import Any, Callable, Optional
 from PyQt5.QtCore import QThread, pyqtSignal
 
 import ckops_client
-from ckops_events import STAGE_FILES_READY, build_event, split_valid_materials
+from ckops_events import (
+    STAGE_FILES_READY,
+    build_event,
+    edge_tape_cap_reason,
+    split_valid_materials,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +58,16 @@ SHUTDOWN_WAIT_MS = 12000
 #: request body over 2 MiB; a bigger event is queued without materials.
 MAX_EVENT_BYTES = 1_500_000
 
+#: Read timeouts in a row on one single event with materials before it is
+#: sent once without materials (a poison event must not stop all sync).
+MAX_SINGLE_TIMEOUTS = 3
+
 #: Values sent on ``stateChanged``.
 STATE_OK = "ok"
 STATE_OFFLINE = "offline"
 STATE_AUTH_ERROR = "auth_error"
+#: The server was reached but did not take the event (timeout or error).
+STATE_NOT_ACCEPTED = "not_accepted"
 
 
 @dataclass(frozen=True)
@@ -133,6 +144,8 @@ class CkopsSyncWorker(QThread):
         # True after a send cycle failed on outbox I/O: wait the backoff
         # and try again even when count() reports 0.
         self._retry_pending = False
+        # (event_id, read timeouts in a row) for the single event in flight.
+        self._single_timeouts: tuple[str, int] = ("", 0)
 
     # ------------------------------------------------------------------
     # GUI-thread API
@@ -313,14 +326,24 @@ class CkopsSyncWorker(QThread):
                 return None, None
             logger.warning("CK OPS materials invalid, sending null: %s", exc)
         else:
+            over_caps = edge_tape_cap_reason(event["materials"])
             size = len(json.dumps(event, ensure_ascii=False).encode("utf-8"))
-            if materials is None or size <= MAX_EVENT_BYTES:
+            if materials is None or (over_caps is None and size <= MAX_EVENT_BYTES):
                 return event, lost_reason
-            logger.warning(
-                "CK OPS event for %s is too large (%d bytes); sending "
-                "without materials", request.jmck_ref, size,
-            )
-            null_reason = f"event too large ({size} bytes); sent without materials"
+            if over_caps is not None:
+                logger.warning(
+                    "CK OPS event for %s has %s; sending without materials",
+                    request.jmck_ref, over_caps,
+                )
+                null_reason = f"{over_caps}; sent without materials"
+            else:
+                logger.warning(
+                    "CK OPS event for %s is too large (%d bytes); sending "
+                    "without materials", request.jmck_ref, size,
+                )
+                null_reason = (
+                    f"event too large ({size} bytes); sent without materials"
+                )
         try:
             return build_event(
                 request.stage, request.jmck_ref, request.job_name, **kwargs
@@ -395,32 +418,39 @@ class CkopsSyncWorker(QThread):
 
     def _send(self, batch: list) -> "ckops_client.SendResult":
         """Send ``batch``. When the server refuses (400/413/422) a single
-        event that has materials, send it once more with ``materials`` null,
-        so bad material data cannot keep the stage from CK OPS. The outbox
-        keeps the original event until the result is applied."""
+        event that has materials, or times out on it ``MAX_SINGLE_TIMEOUTS``
+        times in a row, send it once more with ``materials`` null, so bad
+        material data cannot keep the stage from CK OPS. A connection error
+        never does this. The outbox keeps the original event until the
+        result is applied."""
         result = self._send_raw(batch)
-        result_detail = result.detail
+        if len(batch) != 1 or batch[0].get("materials") is None:
+            return result
+        event_id = str(batch[0].get("event_id"))
+        if result.outcome == ckops_client.OUTCOME_TIMEOUT:
+            last_id, count = self._single_timeouts
+            count = count + 1 if last_id == event_id else 1
+            self._single_timeouts = (event_id, count)
+            if count < MAX_SINGLE_TIMEOUTS:
+                return result
+            reason = f"CK OPS timed out {count} times on the materials"
+        elif result.outcome == ckops_client.OUTCOME_REJECTED:
+            reason = f"CK OPS refused the materials ({result.detail})"
+        else:
+            self._single_timeouts = ("", 0)
+            return result
+        self._single_timeouts = ("", 0)
+        logger.warning(
+            "%s for %s; sending without materials", reason, batch[0].get("jmck_ref")
+        )
+        result = self._send_raw([{**batch[0], "materials": None}])
         if (
-            result.outcome == ckops_client.OUTCOME_REJECTED
-            and len(batch) == 1
-            and batch[0].get("materials") is not None
+            result.outcome == ckops_client.OUTCOME_OK
+            and event_id in result.remove_ids
         ):
-            logger.warning(
-                "CK OPS refused materials for %s (%s); sending without materials",
-                batch[0].get("jmck_ref"),
-                result.detail,
+            self._note_materials_lost(
+                str(batch[0].get("jmck_ref")), f"{reason}; sent without materials"
             )
-            result = self._send_raw([{**batch[0], "materials": None}])
-            event_id = str(batch[0].get("event_id"))
-            if (
-                result.outcome == ckops_client.OUTCOME_OK
-                and event_id in result.remove_ids
-            ):
-                self._note_materials_lost(
-                    str(batch[0].get("jmck_ref")),
-                    f"CK OPS refused the materials ({result_detail}); "
-                    "sent without materials",
-                )
         return result
 
     def _send_raw(self, batch: list) -> "ckops_client.SendResult":
@@ -462,7 +492,11 @@ class CkopsSyncWorker(QThread):
                 self._emit_state(
                     STATE_OK if len(left) < len(batch) else STATE_OFFLINE
                 )
-        elif outcome == ckops_client.OUTCOME_SPLIT:
+        elif outcome == ckops_client.OUTCOME_SPLIT or (
+            len(batch) > 1 and self._server_failed(result)
+        ):
+            # A timeout or 5xx on a batch may come from one bad event:
+            # send one by one so the others still go through.
             self._singles_left = len(batch)
             self._next_send_at = now
         elif outcome == ckops_client.OUTCOME_AUTH_ERROR:
@@ -471,9 +505,25 @@ class CkopsSyncWorker(QThread):
             self._emit_state(STATE_AUTH_ERROR)
         else:
             self._schedule_retry()
-            self._emit_state(STATE_OFFLINE)
+            reached = (
+                outcome == ckops_client.OUTCOME_TIMEOUT
+                or result.status_code is not None
+            )
+            self._emit_state(STATE_NOT_ACCEPTED if reached else STATE_OFFLINE)
         self._emit_counts()
         return resolved
+
+    @staticmethod
+    def _server_failed(result: "ckops_client.SendResult") -> bool:
+        """True for a read timeout or a 5xx answer (not a connection error)."""
+        if result.outcome == ckops_client.OUTCOME_TIMEOUT:
+            return True
+        status = result.status_code
+        return (
+            result.outcome == ckops_client.OUTCOME_RETRY
+            and status is not None
+            and status >= 500
+        )
 
     def _still_pending(self, batch: list) -> set:
         """Batch event ids that are still in the outbox. The batch was the

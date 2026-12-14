@@ -708,3 +708,158 @@ def test_event_under_cap_keeps_materials(store):
     (event,) = outbox.pending()
     assert event["materials"] == [_MATERIAL]
     assert outbox.materials_lost_count() == 0
+
+
+# ---------------------------------------------------------------------------
+# read timeout / poison event (audit r5-1)
+# ---------------------------------------------------------------------------
+
+TIMEOUT = ckops_client.OUTCOME_TIMEOUT
+
+
+def _fr_event(n):
+    return build_event("files_ready", f"job/{n:04d}", f"Job {n}", occurred_at=TS,
+                       event_id=f"ev-{n:04d}", materials=[dict(_MATERIAL)])
+
+
+def _poison_responder(poison_id):
+    """Times out on any request that holds the poison event with materials."""
+    def respond(batch, n):
+        if any(e["event_id"] == poison_id and e.get("materials") for e in batch):
+            return SendResult(outcome=TIMEOUT, detail="network: ReadTimeout")
+        return ok_all(batch)
+    return respond
+
+
+class RecordingClient(FakeClient):
+    def send(self, batch):
+        self.bodies = getattr(self, "bodies", [])
+        self.bodies.append([dict(e) for e in batch])
+        return super().send(batch)
+
+
+def _drive(worker, clock, cycles):
+    for _ in range(cycles):
+        clock.now = max(clock.now, worker._next_send_at)
+        worker._safe_send_cycle()
+
+
+def test_timeout_on_batch_splits_into_singles(store):
+    outbox, stages = store
+    for n in range(3):
+        outbox.append(make_event(n))
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock())
+
+    worker._apply(outbox.pending(), SendResult(outcome=TIMEOUT))
+
+    assert worker._singles_left == 3
+
+
+def test_5xx_on_batch_splits_into_singles(store):
+    outbox, stages = store
+    for n in range(3):
+        outbox.append(make_event(n))
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock())
+
+    worker._apply(outbox.pending(),
+                  SendResult(outcome=ckops_client.OUTCOME_RETRY, status_code=503))
+
+    assert worker._singles_left == 3
+
+
+def test_connection_error_on_batch_does_not_split(store):
+    outbox, stages = store
+    for n in range(3):
+        outbox.append(make_event(n))
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock())
+    states = []
+    worker.stateChanged.connect(states.append)
+
+    worker._apply(outbox.pending(), SendResult(outcome=ckops_client.OUTCOME_RETRY))
+
+    assert worker._singles_left == 0
+    assert states == ["offline"]
+
+
+def test_timeout_on_single_reports_not_accepted(store):
+    outbox, stages = store
+    outbox.append(make_event(1))
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock())
+    states = []
+    worker.stateChanged.connect(states.append)
+
+    worker._apply(outbox.pending(), SendResult(outcome=TIMEOUT))
+
+    assert states == ["not_accepted"]
+
+
+def test_poison_single_is_sent_without_materials_after_three_timeouts(store):
+    outbox, stages = store
+    outbox.append(_fr_event(1))
+    outbox.append(make_event(2))
+    outbox.append(make_event(3))
+    clock = FakeClock()
+    client = RecordingClient(_poison_responder("ev-0001"))
+    worker = CkopsSyncWorker(client, outbox, stages, clock=clock)
+
+    _drive(worker, clock, 8)
+
+    assert outbox.count() == 0
+    assert outbox.parked_count() == 0
+    assert outbox.materials_lost_count() == 1
+    poison_sends = [b for b in client.bodies
+                    if len(b) == 1 and b[0]["event_id"] == "ev-0001"]
+    assert [b[0]["materials"] is None for b in poison_sends] == [
+        False, False, False, True]
+    with open(outbox.materials_lost_path, encoding="utf-8") as fh:
+        assert "timed out" in fh.read()
+
+
+def test_connection_error_never_triggers_null_resend(store):
+    outbox, stages = store
+    outbox.append(_fr_event(1))
+    clock = FakeClock()
+    client = RecordingClient(
+        lambda batch, n: SendResult(outcome=ckops_client.OUTCOME_RETRY))
+    worker = CkopsSyncWorker(client, outbox, stages, clock=clock)
+
+    _drive(worker, clock, 6)
+
+    assert outbox.count() == 1
+    assert outbox.materials_lost_count() == 0
+    assert all(b[0]["materials"] is not None for b in client.bodies)
+
+
+def test_timeout_count_resets_on_other_answer(store):
+    outbox, stages = store
+    outbox.append(_fr_event(1))
+    clock = FakeClock()
+    answers = iter([TIMEOUT, TIMEOUT, ckops_client.OUTCOME_RETRY, TIMEOUT, TIMEOUT])
+    client = RecordingClient(lambda batch, n: SendResult(outcome=next(answers)))
+    worker = CkopsSyncWorker(client, outbox, stages, clock=clock)
+
+    _drive(worker, clock, 5)
+
+    assert all(b[0]["materials"] is not None for b in client.bodies)
+    assert outbox.materials_lost_count() == 0
+
+
+def test_event_over_edge_tape_cap_is_queued_without_materials(store):
+    outbox, stages = store
+    materials = [
+        {**_MATERIAL, "code": f"C{m:03d}", "edge_tapes": [
+            {"raw_name": f"T{m:03d}-{t:02d}", "edges": 1, "length_mm": 100}
+            for t in range(45)]}
+        for m in range(500)
+    ]
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock(),
+                             materials_fn=lambda paths: (materials, []))
+
+    worker._process(StageRequest("files_ready", "jobs/tapes", "Job Tapes",
+                                 nc_paths=("x.nc",)))
+
+    (event,) = outbox.pending()
+    assert event["materials"] is None
+    assert outbox.materials_lost_count() == 1
+    with open(outbox.materials_lost_path, encoding="utf-8") as fh:
+        assert "edge tape" in fh.read()

@@ -398,6 +398,7 @@ def test_conftest_patches_create_bridge():
         ("offline", 3, "CK OPS offline (3)"),
         ("offline", 0, "CK OPS offline (0)"),
         ("auth_error", 5, "CK OPS key rejected"),
+        ("not_accepted", 2, "CK OPS: event not accepted (2)"),
     ],
 )
 def test_status_text(state, pending, expected):

@@ -83,7 +83,7 @@ def test_request_shape_url_header_timeout():
     call = session.calls[0]
     assert call["url"] == "https://ckops.example.test/api/ingest/jobmanagerck/events"
     assert call["headers"] == {"X-CKOPS-Key": KEY}
-    assert call["timeout"] == (5, 10)
+    assert call["timeout"] == ckops_client.REQUEST_TIMEOUT
     assert call["json"] == {"events": [ev(1)]}
     assert call["allow_redirects"] is False
 
@@ -409,3 +409,26 @@ def test_budget_detail_matches_ck_ops_backend():
             r"^DETAIL_TOO_MANY_MATERIALS\s*=\s*['\"](.+?)['\"]", fh.read(), re.M
         )
     assert match and match.group(1) == BUDGET
+
+
+# ---------------------------------------------------------------------------
+# read timeout (audit r5-1)
+# ---------------------------------------------------------------------------
+
+
+def test_read_timeout_is_its_own_outcome():
+    requests = pytest.importorskip("requests")
+    client = CkopsClient(URL, KEY, session=FakeSession(requests.ReadTimeout("slow")))
+    result = client.send([ev(1)])
+    assert result.outcome == ckops_client.OUTCOME_TIMEOUT
+    assert result.status_code is None
+
+
+def test_connect_timeout_stays_retry():
+    requests = pytest.importorskip("requests")
+    client = CkopsClient(URL, KEY, session=FakeSession(requests.ConnectTimeout("no")))
+    assert client.send([ev(1)]).outcome == ckops_client.OUTCOME_RETRY
+
+
+def test_read_timeout_covers_slow_large_singles():
+    assert ckops_client.REQUEST_TIMEOUT[1] >= 30

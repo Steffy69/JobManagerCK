@@ -8,6 +8,7 @@ Frozen interface (Phase E, U2):
                 materials=None, occurred_at=None, event_id=None) -> dict
     validate_event(event) -> tuple[str, ...]   # empty tuple = valid
     split_valid_materials(materials) -> (valid_lines, dropped_indexes)
+    edge_tape_cap_reason(materials) -> str | None
 
 Event shape (ingest contract, see the Phase E build plan):
     {event_id, jmck_ref, co_job_id|null, job_name, customer|null, stage,
@@ -94,6 +95,10 @@ MAX_THICKNESS_MM = 1000
 MAX_SHEET_SIDE_MM = 100_000  # width_mm and length_mm
 MAX_EDGES = 1_000_000  # edge tape edges, and edges_incomplete
 MAX_EDGE_LENGTH_MM = 5_000_000
+# Client-only caps per event. Each edge tape is a material lookup (and maybe
+# a new placeholder) on CK OPS; the server allows 200 new materials per batch.
+MAX_EDGE_TAPES_PER_EVENT = 5_000
+MAX_DISTINCT_EDGE_TAPES_PER_EVENT = 200
 # co_job_id is the CO job number: 1-9 ASCII digits (server _co_job_id_digits).
 CO_JOB_ID_RE = re.compile(r"[0-9]{1,9}")
 # Server clean_text turns these Unicode categories into spaces.
@@ -321,6 +326,27 @@ def split_valid_materials(materials: list[Any]) -> tuple[list[Any], list[int]]:
         else:
             valid.append(copy)
     return valid, dropped
+
+
+def edge_tape_cap_reason(materials: Any) -> Optional[str]:
+    """Reason text when ``materials`` hold more edge tapes, or more distinct
+    tape names, than one event may send; ``None`` when inside the caps."""
+    total = 0
+    names: set = set()
+    for material in materials or ():
+        tapes = material.get("edge_tapes") if isinstance(material, dict) else None
+        if not isinstance(tapes, list):
+            continue
+        total += len(tapes)
+        names.update(t.get("raw_name") for t in tapes if isinstance(t, dict))
+    if total > MAX_EDGE_TAPES_PER_EVENT:
+        return f"{total} edge tapes (max {MAX_EDGE_TAPES_PER_EVENT})"
+    if len(names) > MAX_DISTINCT_EDGE_TAPES_PER_EVENT:
+        return (
+            f"{len(names)} edge tape names "
+            f"(max {MAX_DISTINCT_EDGE_TAPES_PER_EVENT})"
+        )
+    return None
 
 
 def _validate_edge_tape(prefix: str, tape: Any) -> list[str]:

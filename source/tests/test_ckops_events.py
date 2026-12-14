@@ -421,3 +421,50 @@ def test_split_valid_materials_drops_only_bad_lines():
     assert [m["code"] for m in valid] == ["WHMR16", "Y"]
     assert dropped == [1]
     assert lines[1]["width_mm"] == 100001  # input not changed
+
+
+# -- edge tape caps per event (audit r5-1) -------------------------------------
+
+
+def _taped(n_materials, names_per_material, prefix="T"):
+    return [
+        _material(code=f"C{m:03d}", edge_tapes=[
+            {"raw_name": f"{prefix}{m:03d}-{t:02d}", "edges": 1, "length_mm": 100}
+            for t in range(names_per_material)
+        ])
+        for m in range(n_materials)
+    ]
+
+
+def test_edge_tape_caps_are_inside_server_budget():
+    from ckops_events import MAX_DISTINCT_EDGE_TAPES_PER_EVENT
+
+    assert MAX_DISTINCT_EDGE_TAPES_PER_EVENT <= 200
+
+
+def test_edge_tape_cap_reason_none_for_normal_job():
+    from ckops_events import edge_tape_cap_reason
+
+    assert edge_tape_cap_reason(_taped(20, 5)) is None
+    assert edge_tape_cap_reason([_material()]) is None
+    assert edge_tape_cap_reason(None) is None
+
+
+def test_edge_tape_cap_reason_for_too_many_names():
+    from ckops_events import edge_tape_cap_reason
+
+    reason = edge_tape_cap_reason(_taped(500, 45))
+    assert reason is not None and "edge tape" in reason
+
+
+def test_edge_tape_cap_reason_for_too_many_tapes_with_few_names():
+    from ckops_events import MAX_EDGE_TAPES_PER_EVENT, edge_tape_cap_reason
+
+    materials = [
+        _material(code=f"C{m:03d}", edge_tapes=[
+            {"raw_name": f"T{t:02d}", "edges": 1, "length_mm": 100}
+            for t in range(50)
+        ])
+        for m in range(MAX_EDGE_TAPES_PER_EVENT // 50 + 1)
+    ]
+    assert edge_tape_cap_reason(materials) is not None
