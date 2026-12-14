@@ -43,6 +43,7 @@ class FakeWorker(QObject):
     pendingChanged = pyqtSignal(int)
     parkedChanged = pyqtSignal(int)
     materialsLostChanged = pyqtSignal(int)
+    refusedChanged = pyqtSignal(int)
     stateChanged = pyqtSignal(str)
 
     def __init__(self) -> None:

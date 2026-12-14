@@ -20,7 +20,8 @@ never touches widgets and never takes the main window ``_busy`` lock.
 Outbox interface used (``ckops_outbox.Outbox``): ``append(event)``,
 ``pending(limit)``, ``remove(ids)``, ``park(ids, reason)``, ``count()``,
 ``parked_count()``, ``note_materials_lost(ref, reason)``,
-``materials_lost_count()``. Stage record: ``StageRecord.has/mark``.
+``materials_lost_count()``, ``refuse(event)``, ``requeue_refused()``,
+``refused_count()``. Stage record: ``StageRecord.has/mark``.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from typing import Any, Callable, Optional
 from PyQt5.QtCore import QThread, pyqtSignal
 
 import ckops_client
+from ckops_outbox import OutboxFull
 from ckops_events import (
     STAGE_FILES_READY,
     build_event,
@@ -102,6 +104,8 @@ class CkopsSyncWorker(QThread):
     parkedChanged = pyqtSignal(int)
     #: Count of jobs sent with fewer material lines than were read.
     materialsLostChanged = pyqtSignal(int)
+    #: Count of events kept in the refused file because the outbox is full.
+    refusedChanged = pyqtSignal(int)
     stateChanged = pyqtSignal(str)
 
     def __init__(
@@ -140,6 +144,7 @@ class CkopsSyncWorker(QThread):
         self._last_pending: Optional[int] = None
         self._last_parked: Optional[int] = None
         self._last_materials_lost: Optional[int] = None
+        self._last_refused: Optional[int] = None
         self._last_state: Optional[str] = None
         # True after a send cycle failed on outbox I/O: wait the backoff
         # and try again even when count() reports 0.
@@ -263,8 +268,11 @@ class CkopsSyncWorker(QThread):
         event, lost_reason = self._build(request, materials)
         if event is None:
             return
-        if not self._append(event):
+        stored = self._append(event)
+        if stored is None:
             return
+        if stored is not event:
+            lost_reason = "CK OPS outbox full; sent without materials"
         if lost_reason:
             self._note_materials_lost(ref, lost_reason)
         try:
@@ -358,22 +366,56 @@ class CkopsSyncWorker(QThread):
         except Exception:  # noqa: BLE001 - the record is display only
             logger.exception("CK OPS materials-lost record failed for %s", ref)
 
-    def _append(self, event: dict) -> bool:
+    def _append(self, event: dict) -> Optional[dict]:
+        """Queue ``event``. Returns the event that was stored (a copy without
+        materials when the outbox was full), or None when nothing was."""
         try:
             result = self._outbox.append(event)
-        except Exception as exc:  # noqa: BLE001 - full outbox or disk error
+        except OutboxFull:
+            return self._append_full(event)
+        except Exception as exc:  # noqa: BLE001 - disk error
             logger.warning(
                 "CK OPS outbox append failed for %s (%s)",
                 event.get("jmck_ref"),
                 exc,
             )
-            return False
+            return None
         if result is False:
             # Same event_id already pending: the stage is queued already.
             logger.debug(
                 "CK OPS event already pending for %s", event.get("jmck_ref")
             )
-        return True
+        return event
+
+    def _append_full(self, event: dict) -> Optional[dict]:
+        """Outbox full: queue the event without materials (it may use the
+        reserved space), else keep it in the refused file."""
+        ref = event.get("jmck_ref")
+        small = {**event, "materials": None}
+        try:
+            if event.get("materials") is not None:
+                try:
+                    self._outbox.append(small)
+                    logger.warning(
+                        "CK OPS outbox full; %s queued without materials", ref
+                    )
+                    return small
+                except OutboxFull:
+                    pass
+            if self._outbox.refuse(small):
+                logger.warning(
+                    "CK OPS outbox full; %s for %s kept in the refused file",
+                    event.get("stage"), ref,
+                )
+                return small if event.get("materials") is not None else event
+        except Exception:  # noqa: BLE001 - disk error
+            logger.exception("CK OPS could not keep %s for %s", event.get("stage"), ref)
+            return None
+        logger.error(
+            "CK OPS outbox and refused file full; %s for %s not queued",
+            event.get("stage"), ref,
+        )
+        return None
 
     # ------------------------------------------------------------------
     # send
@@ -397,6 +439,9 @@ class CkopsSyncWorker(QThread):
         self._backoff = min(self._backoff * 2, self._max_backoff)
 
     def _send_cycle(self) -> None:
+        if self._safe_count("refused_count") > 0:
+            self._outbox.requeue_refused()
+            self._emit_counts()
         if self._singles_left > 0:
             self._send_singles()
             return
@@ -578,6 +623,10 @@ class CkopsSyncWorker(QThread):
         if lost != self._last_materials_lost:
             self._last_materials_lost = lost
             self.materialsLostChanged.emit(lost)
+        refused = self._safe_count("refused_count")
+        if refused != self._last_refused:
+            self._last_refused = refused
+            self.refusedChanged.emit(refused)
 
     def _emit_state(self, state: str) -> None:
         if state != self._last_state:

@@ -2,7 +2,7 @@
 
 Created only when CK OPS is enabled. It receives the worker signals
 (``pendingChanged``, ``parkedChanged``, ``materialsLostChanged``,
-``stateChanged``) through queued
+``refusedChanged``, ``stateChanged``) through queued
 connections and only repaints its own text. It holds no reference to the
 worker and does no I/O.
 """
@@ -20,16 +20,19 @@ STATE_NOT_ACCEPTED = "not_accepted"
 TEXT_OK = "CK OPS ✓"
 TEXT_PENDING = "CK OPS: {n} pending"
 TEXT_OFFLINE = "CK OPS offline ({n})"
+TEXT_FULL = "CK OPS outbox full - {n} not queued"
 TEXT_AUTH_ERROR = "CK OPS key rejected"
 TEXT_NOT_ACCEPTED = "CK OPS: event not accepted ({n})"
 TEXT_PARKED = " ⚠ {n} parked"
 TEXT_MATERIALS_LOST = " ⚠ materials not sent"
 
 
-def status_text(state: str, pending: int) -> str:
-    """Return the label text for a worker state and pending count."""
+def status_text(state: str, pending: int, refused: int = 0) -> str:
+    """Return the label text for a worker state, pending and refused count."""
     if state == STATE_AUTH_ERROR:
         return TEXT_AUTH_ERROR
+    if refused > 0:
+        return TEXT_FULL.format(n=refused)
     if state == STATE_OFFLINE:
         return TEXT_OFFLINE.format(n=pending)
     if state == STATE_NOT_ACCEPTED:
@@ -60,6 +63,7 @@ class CkopsStatusWidget(QLabel):
         self._pending = 0
         self._parked = 0
         self._materials_lost = 0
+        self._refused = 0
         self.setObjectName("ckopsStatusLabel")
         self._repaint()
 
@@ -90,13 +94,18 @@ class CkopsStatusWidget(QLabel):
         self._materials_lost = max(0, int(lost))
         self._repaint()
 
+    @pyqtSlot(int)
+    def on_refused_changed(self, refused: int) -> None:
+        self._refused = max(0, int(refused))
+        self._repaint()
+
     @pyqtSlot(str)
     def on_state_changed(self, state: str) -> None:
         self._state = str(state)
         self._repaint()
 
     def _repaint(self) -> None:
-        text = status_text(self._state, self._pending)
+        text = status_text(self._state, self._pending, self._refused)
         if self._parked > 0:
             text += TEXT_PARKED.format(n=self._parked)
         if self._materials_lost > 0:

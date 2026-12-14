@@ -8,6 +8,7 @@ fake clock; thread tests use short real waits and ``qtbot.waitUntil``.
 from __future__ import annotations
 
 import inspect
+import json
 import io
 import tokenize
 import threading
@@ -370,7 +371,7 @@ def test_client_exception_is_retry(qtbot, store, running):
     assert outbox.count() == 1
 
 
-def test_outbox_full_does_not_mark_stage(qtbot, store, running, monkeypatch):
+def test_outbox_and_refused_file_full_does_not_mark_stage(qtbot, store, running, monkeypatch):
     outbox, stages = store
     import ckops_outbox
 
@@ -378,6 +379,7 @@ def test_outbox_full_does_not_mark_stage(qtbot, store, running, monkeypatch):
         raise ckops_outbox.OutboxFull("full")
 
     monkeypatch.setattr(outbox, "append", full)
+    monkeypatch.setattr(outbox, "refuse", lambda event: False)
     client = FakeClient()
     worker = running(CkopsSyncWorker(client, outbox, stages))
     worker.submit(StageRequest("labels_printed", "jobs/f", "Job F"))
@@ -863,3 +865,69 @@ def test_event_over_edge_tape_cap_is_queued_without_materials(store):
     assert outbox.materials_lost_count() == 1
     with open(outbox.materials_lost_path, encoding="utf-8") as fh:
         assert "edge tape" in fh.read()
+
+
+# ---------------------------------------------------------------------------
+# full outbox (audit r5-2)
+# ---------------------------------------------------------------------------
+
+
+def _fill(outbox, monkeypatch, room):
+    """Cap the outbox so it holds one labels event plus ``room`` bytes."""
+    import ckops_outbox
+
+    outbox.append(make_event(900))
+    used = len(json.dumps(make_event(900), ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8")) + 1
+    monkeypatch.setattr(ckops_outbox, "MAX_OUTBOX_BYTES", used + room)
+    monkeypatch.setattr(ckops_outbox, "RESERVED_BYTES", 0)
+
+
+def test_full_outbox_queues_files_ready_without_materials(store, monkeypatch):
+    outbox, stages = store
+    _fill(outbox, monkeypatch, room=400)
+    materials = [{**_MATERIAL, "code": f"C{i:03d}"} for i in range(30)]
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock(),
+                             materials_fn=lambda paths: (materials, []))
+
+    worker._process(StageRequest("files_ready", "jobs/fr", "Job FR",
+                                 nc_paths=("x.nc",)))
+
+    event = outbox.pending()[-1]
+    assert event["jmck_ref"] == "jobs/fr"
+    assert event["materials"] is None
+    assert outbox.materials_lost_count() == 1
+    assert stages.has("jobs/fr", "files_ready")
+
+
+def test_full_outbox_keeps_labels_printed_in_refused_file(store, monkeypatch, qtbot):
+    outbox, stages = store
+    _fill(outbox, monkeypatch, room=60)
+    clock = FakeClock()
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=clock)
+    refused = []
+    worker.refusedChanged.connect(refused.append)
+
+    worker._process(StageRequest("labels_printed", "jobs/lp", "Job LP"))
+
+    assert outbox.refused_count() == 1
+    assert refused[-1] == 1
+    assert stages.has("jobs/lp", "labels_printed")
+
+    from ckops_status_widget import CkopsStatusWidget
+
+    widget = CkopsStatusWidget()
+    qtbot.addWidget(widget)
+    widget.on_state_changed("offline")
+    widget.on_refused_changed(1)
+    assert widget.text() == "CK OPS outbox full - 1 not queued"
+
+    worker._safe_send_cycle()  # sends ev-0900 and frees the space
+    clock.now = worker._next_send_at
+    worker._safe_send_cycle()  # requeues and sends the refused event
+
+    assert outbox.refused_count() == 0
+    assert outbox.count() == 0
+    assert refused[-1] == 0
+    assert worker._client.sent_ids[-1] == build_event(
+        "labels_printed", "jobs/lp", "Job LP")["event_id"]

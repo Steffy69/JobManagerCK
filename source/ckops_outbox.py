@@ -6,6 +6,8 @@ Files (default dir ``~/.jobmanager``):
     ckops_outbox.corrupt.jsonl  unreadable or invalid lines, kept for a human
     ckops_materials_lost.jsonl  jobs sent with fewer material lines than read:
                                 {jmck_ref, reason, at} (next to the parked file)
+    ckops_refused.jsonl         events (materials null) that did not fit in a
+                                full outbox; queued again when space is free
 
 Append = lock + append + flush + fsync. Remove/park = compaction via
 temp file + fsync + ``os.replace``. Construction creates no file.
@@ -22,6 +24,9 @@ Frozen interface (Phase E, U2):
     Outbox.parked_count() -> int
     Outbox.note_materials_lost(jmck_ref, reason) -> None
     Outbox.materials_lost_count() -> int
+    Outbox.refuse(event) -> bool          # False = refused file full too
+    Outbox.requeue_refused() -> int       # number moved back to the outbox
+    Outbox.refused_count() -> int
 """
 
 from __future__ import annotations
@@ -43,12 +48,18 @@ OUTBOX_PATH = os.path.join(CKOPS_DIR, "ckops_outbox.jsonl")
 PARKED_PATH = os.path.join(CKOPS_DIR, "ckops_parked.jsonl")
 CORRUPT_PATH = os.path.join(CKOPS_DIR, "ckops_outbox.corrupt.jsonl")
 MATERIALS_LOST_NAME = "ckops_materials_lost.jsonl"
+REFUSED_NAME = "ckops_refused.jsonl"
 
 WARN_PENDING = 2_000
 MAX_PENDING = 20_000
 #: Largest outbox file. Every remove/park rewrites the whole file and all
 #: pending events stay in memory, so the size must stay bounded.
 MAX_OUTBOX_BYTES = 50 * 1024 * 1024
+#: Last part of ``MAX_OUTBOX_BYTES`` that only events without materials may
+#: use, so large events cannot crowd out later small stage events.
+RESERVED_BYTES = 1024 * 1024
+#: Largest refused file (events without materials, about 400 bytes each).
+MAX_REFUSED_BYTES = 1024 * 1024
 
 
 class OutboxFull(RuntimeError):
@@ -105,11 +116,15 @@ class Outbox:
         self.materials_lost_path = os.path.join(
             os.path.dirname(self._parked_path), MATERIALS_LOST_NAME
         )
+        self.refused_path = os.path.join(
+            os.path.dirname(self._parked_path), REFUSED_NAME
+        )
         self._lock = threading.Lock()
         self._events: Optional[tuple[dict[str, Any], ...]] = None
         self._bytes = 0
         self._parked: Optional[int] = None
         self._materials_lost: Optional[int] = None
+        self._refused: Optional[int] = None
 
     # -- loading ---------------------------------------------------------
 
@@ -174,7 +189,10 @@ class Outbox:
                     f"CK OPS outbox full ({MAX_PENDING} pending events)"
                 )
             size = _line_bytes(event)
-            if self._bytes + size > MAX_OUTBOX_BYTES:
+            limit = MAX_OUTBOX_BYTES
+            if event.get("materials") is not None:
+                limit -= RESERVED_BYTES
+            if self._bytes + size > limit:
                 raise OutboxFull(
                     f"CK OPS outbox full ({MAX_OUTBOX_BYTES} bytes)"
                 )
@@ -260,6 +278,61 @@ class Outbox:
             if self._materials_lost is None:
                 self._materials_lost = self._count_lines(self.materials_lost_path)
             return self._materials_lost
+
+    def refuse(self, event: dict[str, Any]) -> bool:
+        """Keep ``event`` (without materials) in the refused file because the
+        outbox is full. Returns False when the refused file is full too."""
+        small = {**event, "materials": None}
+        errors = validate_event(small)
+        if errors:
+            raise ValueError("invalid CK OPS event: " + "; ".join(errors))
+        line = _dumps(small)
+        with self._lock:
+            used = (
+                os.path.getsize(self.refused_path)
+                if os.path.exists(self.refused_path) else 0
+            )
+            if used + len(line.encode("utf-8")) + 1 > MAX_REFUSED_BYTES:
+                return False
+            _append_lines(self.refused_path, [line])
+            if self._refused is not None:
+                self._refused += 1
+            return True
+
+    def requeue_refused(self) -> int:
+        """Move refused events back to the outbox, oldest first, while they
+        fit. Call from one thread only (the sync worker)."""
+        if not os.path.exists(self.refused_path):
+            return 0
+        with open(self.refused_path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = [line.strip() for line in fh if line.strip()]
+        kept: list[str] = []
+        moved = 0
+        for index, line in enumerate(lines):
+            try:
+                self.append(json.loads(line))
+            except OutboxFull:
+                kept = lines[index:]
+                break
+            except ValueError:
+                logger.warning("CK OPS refused file: bad line dropped")
+                continue
+            moved += 1
+        with self._lock:
+            self._refused = len(kept)
+            if len(kept) == len(lines):
+                return 0  # nothing fitted: leave the file as it is
+            if kept:
+                atomic_write_text(self.refused_path, "".join(k + "\n" for k in kept))
+            else:
+                os.remove(self.refused_path)
+        return moved
+
+    def refused_count(self) -> int:
+        with self._lock:
+            if self._refused is None:
+                self._refused = self._count_lines(self.refused_path)
+            return self._refused
 
     @staticmethod
     def _count_lines(path: str) -> int:

@@ -246,3 +246,67 @@ def test_refuses_append_past_byte_cap(outbox, paths, monkeypatch):
     # Removing an event frees its bytes.
     outbox.remove([_event(1)["event_id"]])
     assert outbox.append(_event(3)) is True
+
+
+# -- headroom and refused file (audit r5-2) ------------------------------------
+
+
+def _fr(n: int) -> dict:
+    return build_event(
+        "files_ready", f"jobs/fr-{n}", f"FR {n}",
+        occurred_at="2026-12-12T08:00:00+10:00",
+        materials=[{"code": "WHMR16", "description": "White", "sheets": 2,
+                    "thickness_mm": 16, "width_mm": 1830, "length_mm": 3600}],
+    )
+
+
+def _line(event) -> int:
+    return len(json.dumps(event, ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8")) + 1
+
+
+def test_headroom_is_for_events_without_materials(outbox, monkeypatch):
+    monkeypatch.setattr(ckops_outbox, "MAX_OUTBOX_BYTES", _line(_event(1)) * 3)
+    monkeypatch.setattr(ckops_outbox, "RESERVED_BYTES", _line(_event(1)) * 2)
+    with pytest.raises(OutboxFull):
+        outbox.append(_fr(1))
+    assert outbox.append(_event(1)) is True
+    assert outbox.append(_event(2)) is True
+
+
+def test_refuse_and_requeue_refused(outbox, paths, monkeypatch):
+    monkeypatch.setattr(ckops_outbox, "MAX_OUTBOX_BYTES", _line(_event(1)) + 5)
+    outbox.append(_event(1))
+    assert outbox.refuse(_event(2)) is True
+    assert outbox.refuse(_event(3)) is True
+    assert outbox.refused_count() == 2
+    assert Outbox(**paths).refused_count() == 2
+
+    assert outbox.requeue_refused() == 0  # still full
+    assert outbox.refused_count() == 2
+
+    outbox.remove([_event(1)["event_id"]])
+    assert outbox.requeue_refused() == 1
+    assert _ids(outbox.pending()) == _ids([_event(2)])
+    assert outbox.refused_count() == 1
+
+    outbox.remove([_event(2)["event_id"]])
+    assert outbox.requeue_refused() == 1
+    assert outbox.refused_count() == 0
+    assert _ids(outbox.pending()) == _ids([_event(3)])
+
+
+def test_refused_file_is_bounded(outbox, monkeypatch):
+    monkeypatch.setattr(ckops_outbox, "MAX_REFUSED_BYTES", _line(_event(1)) * 2)
+    assert outbox.refuse(_event(1)) is True
+    assert outbox.refuse(_event(2)) is True
+    assert outbox.refuse(_event(3)) is False
+    assert outbox.refused_count() == 2
+
+
+def test_refuse_keeps_no_materials(outbox):
+    assert outbox.refuse(_fr(1)) is True
+    os.makedirs(os.path.dirname(outbox.refused_path), exist_ok=True)
+    with open(outbox.refused_path, encoding="utf-8") as fh:
+        (row,) = [json.loads(line) for line in fh if line.strip()]
+    assert row["materials"] is None
