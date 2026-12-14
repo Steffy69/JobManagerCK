@@ -310,3 +310,59 @@ def test_refuse_keeps_no_materials(outbox):
     with open(outbox.refused_path, encoding="utf-8") as fh:
         (row,) = [json.loads(line) for line in fh if line.strip()]
     assert row["materials"] is None
+
+
+# -- resend parked and recent events (audit r5-3) ------------------------------
+
+
+def test_unpark_all_moves_parked_events_back(outbox, paths):
+    for i in range(3):
+        outbox.append(_event(i))
+    outbox.park([_event(0)["event_id"], _event(1)["event_id"]], "bad")
+    assert outbox.parked_count() == 2
+
+    assert outbox.unpark_all() == 2
+
+    assert outbox.parked_count() == 0
+    assert sorted(_ids(outbox.pending())) == sorted(_ids([_event(i) for i in range(3)]))
+    assert Outbox(**paths).parked_count() == 0
+
+
+def test_unpark_all_keeps_what_does_not_fit(outbox, monkeypatch):
+    for i in range(2):
+        outbox.append(_event(i))
+    outbox.park([_event(0)["event_id"], _event(1)["event_id"]], "bad")
+    monkeypatch.setattr(ckops_outbox, "MAX_OUTBOX_BYTES", _line(_event(0)) + 5)
+
+    assert outbox.unpark_all() == 1
+    assert outbox.parked_count() == 1
+    assert _ids(outbox.pending()) == [_event(0)["event_id"]]
+
+
+def test_removed_events_go_to_sent_journal_and_can_be_resent(outbox, paths):
+    for i in range(3):
+        outbox.append(_event(i))
+    outbox.remove([_event(0)["event_id"], _event(1)["event_id"]])
+    assert outbox.sent_count() == 2
+
+    assert outbox.resend_recent() == 2
+
+    assert sorted(_ids(outbox.pending())) == sorted(_ids([_event(i) for i in range(3)]))
+    assert outbox.sent_count() == 0
+    assert Outbox(**paths).sent_count() == 0
+
+
+def test_sent_journal_keeps_its_caps(outbox, monkeypatch):
+    monkeypatch.setattr(ckops_outbox, "MAX_SENT_ROWS", 10)
+    for i in range(25):
+        outbox.append(_event(i))
+        outbox.remove([_event(i)["event_id"]])
+    assert outbox.sent_count() <= 10
+    outbox.resend_recent()
+    assert _ids(outbox.pending())[-1] == _event(24)["event_id"]
+
+    monkeypatch.setattr(ckops_outbox, "MAX_SENT_BYTES", _line(_event(0)) * 30)
+    for i in range(25, 60):
+        outbox.append(_event(i))
+        outbox.remove([_event(i)["event_id"]])
+    assert os.path.getsize(outbox.sent_path) <= ckops_outbox.MAX_SENT_BYTES

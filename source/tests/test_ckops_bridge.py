@@ -51,6 +51,13 @@ class FakeWorker(QObject):
         self.requests: list[StageRequest] = []
         self.started = 0
         self.shutdowns = 0
+        self.resends: list[str] = []
+
+    def request_resend_parked(self) -> None:
+        self.resends.append("parked")
+
+    def request_resend_recent(self) -> None:
+        self.resends.append("recent")
 
     def submit(self, request: StageRequest) -> None:
         assert isinstance(request, StageRequest)
@@ -309,7 +316,8 @@ def test_start_installs_widget_then_starts_worker(qtbot, bridge):
     worker.stateChanged.emit("offline")
     assert widget.text() == "CK OPS offline (3)"
     worker.parkedChanged.emit(2)
-    assert widget.toolTip() == "CK OPS: 2 parked events"
+    assert widget.toolTip().startswith("CK OPS: 2 parked events")
+    assert "Right-click" in widget.toolTip()
     worker.materialsLostChanged.emit(1)
     assert "materials not sent: 1" in widget.toolTip()
     assert "materials not sent" in widget.text()
@@ -534,3 +542,15 @@ def test_status_widget_shows_parked_count_in_label(qtbot):
     assert widget.text() == "CK OPS ✓ ⚠ 3 parked ⚠ materials not sent"
     widget.on_parked_changed(0)
     assert widget.text() == "CK OPS ✓ ⚠ materials not sent"
+
+
+def test_status_widget_menu_asks_worker_to_resend(qtbot, bridge):
+    b, worker, _ = bridge
+    bar = QStatusBar()
+    qtbot.addWidget(bar)
+    b.start(bar)
+    menu = b.status_widget.build_menu()
+    actions = {a.text(): a for a in menu.actions()}
+    actions["Resend parked events"].trigger()
+    actions["Resend recent events"].trigger()
+    assert worker.resends == ["parked", "recent"]

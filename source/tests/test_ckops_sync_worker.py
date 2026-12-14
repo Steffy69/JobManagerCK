@@ -934,3 +934,56 @@ def test_full_outbox_keeps_labels_printed_in_refused_file(store, monkeypatch, qt
     assert refused[-1] == 0
     assert worker._client.sent_ids[-1] == build_event(
         "labels_printed", "jobs/lp", "Job LP")["event_id"]
+
+
+# ---------------------------------------------------------------------------
+# resend parked / recent events (audit r5-3)
+# ---------------------------------------------------------------------------
+
+
+def test_resend_parked_moves_them_back_and_duplicate_removes(store):
+    outbox, stages = store
+    outbox.append(make_event(1))
+    outbox.park(["ev-0001"], "forged reject")
+    clock = FakeClock()
+    clock.now = 5000.0
+    client = FakeClient(lambda batch, n: SendResult(
+        outcome=OK, remove_ids=frozenset(e["event_id"] for e in batch),
+        status_code=200))
+    worker = CkopsSyncWorker(client, outbox, stages, clock=clock)
+    worker._next_send_at = clock.now + 300
+    parked = []
+    worker.parkedChanged.connect(parked.append)
+
+    worker.request_resend_parked()
+    worker._handle_resend_requests()
+
+    assert outbox.parked_count() == 0
+    assert outbox.count() == 1
+    assert parked[-1] == 0
+    assert worker._send_due()
+    worker._safe_send_cycle()
+    assert outbox.count() == 0
+
+
+def test_resend_recent_moves_sent_events_back(store):
+    outbox, stages = store
+    outbox.append(make_event(1))
+    outbox.remove(["ev-0001"])  # e.g. a forged "applied"
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock())
+
+    worker.request_resend_recent()
+    worker._handle_resend_requests()
+
+    assert [e["event_id"] for e in outbox.pending()] == ["ev-0001"]
+
+
+def test_no_resend_without_request(store):
+    outbox, stages = store
+    outbox.append(make_event(1))
+    outbox.park(["ev-0001"], "bad")
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock())
+
+    worker._handle_resend_requests()
+
+    assert outbox.parked_count() == 1

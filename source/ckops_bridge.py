@@ -158,6 +158,8 @@ class CkopsBridge:
         self._worker.materialsLostChanged.connect(widget.on_materials_lost_changed)
         self._worker.refusedChanged.connect(widget.on_refused_changed)
         self._worker.stateChanged.connect(widget.on_state_changed)
+        widget.resendParkedRequested.connect(self._worker.request_resend_parked)
+        widget.resendRecentRequested.connect(self._worker.request_resend_recent)
         status_bar.addPermanentWidget(widget)
         self._widget = widget
 

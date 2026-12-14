@@ -1,7 +1,8 @@
 """Background sync worker that sends CK OPS stage events.
 
 ``CkopsSyncWorker`` is a ``QThread``. The GUI thread (via the bridge) only
-calls ``submit(StageRequest)`` and ``shutdown()``. Everything else runs on
+calls ``submit(StageRequest)``, ``request_resend_parked()``,
+``request_resend_recent()`` and ``shutdown()``. Everything else runs on
 the worker thread:
 
 1. Drain the intake queue. For ``files_ready`` parse the job's ``.nc``
@@ -21,7 +22,7 @@ Outbox interface used (``ckops_outbox.Outbox``): ``append(event)``,
 ``pending(limit)``, ``remove(ids)``, ``park(ids, reason)``, ``count()``,
 ``parked_count()``, ``note_materials_lost(ref, reason)``,
 ``materials_lost_count()``, ``refuse(event)``, ``requeue_refused()``,
-``refused_count()``. Stage record: ``StageRecord.has/mark``.
+``refused_count()``, ``unpark_all()``, ``resend_recent()``. Stage record: ``StageRecord.has/mark``.
 """
 
 from __future__ import annotations
@@ -134,6 +135,8 @@ class CkopsSyncWorker(QThread):
         self._intake: "queue.Queue[StageRequest]" = queue.Queue()
         self._wake = threading.Event()
         self._stopping = threading.Event()
+        self._resend_parked = threading.Event()
+        self._resend_recent = threading.Event()
         # Clock value when stop() was first called; caps the final drain.
         self._stop_requested_at: Optional[float] = None
 
@@ -161,6 +164,16 @@ class CkopsSyncWorker(QThread):
         if not isinstance(request, StageRequest):
             raise TypeError("submit() takes a StageRequest")
         self._intake.put(request)
+        self._wake.set()
+
+    def request_resend_parked(self) -> None:
+        """Ask the worker to move parked events back to the outbox."""
+        self._resend_parked.set()
+        self._wake.set()
+
+    def request_resend_recent(self) -> None:
+        """Ask the worker to send recently stored events again."""
+        self._resend_recent.set()
         self._wake.set()
 
     def stop(self) -> None:
@@ -191,6 +204,7 @@ class CkopsSyncWorker(QThread):
                 self._drain_intake(deadline=None)
                 if self._should_stop():
                     break
+                self._handle_resend_requests()
                 if self._send_due():
                     self._safe_send_cycle()
                 if self._should_stop():
@@ -205,6 +219,26 @@ class CkopsSyncWorker(QThread):
                 logger.warning(
                     "CK OPS shutdown: %d stage request(s) not queued", left
                 )
+
+    def _handle_resend_requests(self) -> None:
+        """Run the resend actions asked for from the GUI, then send now."""
+        actions = (
+            (self._resend_parked, "unpark_all", "parked"),
+            (self._resend_recent, "resend_recent", "recent"),
+        )
+        for flag, method, label in actions:
+            if not flag.is_set():
+                continue
+            flag.clear()
+            try:
+                moved = getattr(self._outbox, method)()
+            except Exception:  # noqa: BLE001 - keep the sync thread alive
+                logger.exception("CK OPS resend of %s events failed", label)
+                continue
+            logger.info("CK OPS: %d %s event(s) queued again", moved, label)
+            self._backoff = self._base_backoff
+            self._next_send_at = self._clock()
+            self._emit_counts()
 
     def _should_stop(self) -> bool:
         return self._stopping.is_set() or self.isInterruptionRequested()

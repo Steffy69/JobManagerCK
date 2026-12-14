@@ -8,6 +8,9 @@ Files (default dir ``~/.jobmanager``):
                                 {jmck_ref, reason, at} (next to the parked file)
     ckops_refused.jsonl         events (materials null) that did not fit in a
                                 full outbox; queued again when space is free
+    ckops_sent.jsonl            recent events the server stored: {event, sent_at}
+                                (capped), so they can be sent again after an
+                                incident (a forged "applied" answer)
 
 Append = lock + append + flush + fsync. Remove/park = compaction via
 temp file + fsync + ``os.replace``. Construction creates no file.
@@ -27,6 +30,9 @@ Frozen interface (Phase E, U2):
     Outbox.refuse(event) -> bool          # False = refused file full too
     Outbox.requeue_refused() -> int       # number moved back to the outbox
     Outbox.refused_count() -> int
+    Outbox.unpark_all() -> int            # parked events back to the outbox
+    Outbox.resend_recent() -> int         # sent-journal events back to the outbox
+    Outbox.sent_count() -> int
 """
 
 from __future__ import annotations
@@ -49,6 +55,7 @@ PARKED_PATH = os.path.join(CKOPS_DIR, "ckops_parked.jsonl")
 CORRUPT_PATH = os.path.join(CKOPS_DIR, "ckops_outbox.corrupt.jsonl")
 MATERIALS_LOST_NAME = "ckops_materials_lost.jsonl"
 REFUSED_NAME = "ckops_refused.jsonl"
+SENT_NAME = "ckops_sent.jsonl"
 
 WARN_PENDING = 2_000
 MAX_PENDING = 20_000
@@ -60,6 +67,9 @@ MAX_OUTBOX_BYTES = 50 * 1024 * 1024
 RESERVED_BYTES = 1024 * 1024
 #: Largest refused file (events without materials, about 400 bytes each).
 MAX_REFUSED_BYTES = 1024 * 1024
+#: Caps of the sent journal. Over a cap it is cut to the newest 3/4.
+MAX_SENT_ROWS = 2_000
+MAX_SENT_BYTES = 5 * 1024 * 1024
 
 
 class OutboxFull(RuntimeError):
@@ -119,12 +129,16 @@ class Outbox:
         self.refused_path = os.path.join(
             os.path.dirname(self._parked_path), REFUSED_NAME
         )
+        self.sent_path = os.path.join(
+            os.path.dirname(self._parked_path), SENT_NAME
+        )
         self._lock = threading.Lock()
         self._events: Optional[tuple[dict[str, Any], ...]] = None
         self._bytes = 0
         self._parked: Optional[int] = None
         self._materials_lost: Optional[int] = None
         self._refused: Optional[int] = None
+        self._sent: Optional[int] = None
 
     # -- loading ---------------------------------------------------------
 
@@ -218,7 +232,8 @@ class Outbox:
             return len(self._ensure_loaded())
 
     def remove(self, event_ids: Iterable[str]) -> int:
-        """Remove events by id. Unknown ids are ignored."""
+        """Remove events the server stored, by id, and add them to the sent
+        journal. Unknown ids are ignored."""
         ids = set(event_ids)
         with self._lock:
             events = self._ensure_loaded()
@@ -228,7 +243,40 @@ class Outbox:
                 self._rewrite(kept)
                 self._events = kept
                 self._bytes = sum(_line_bytes(e) for e in kept)
+                try:
+                    self._journal_sent([e for e in events if e["event_id"] in ids])
+                except OSError as exc:  # the journal is a recovery aid only
+                    logger.warning("CK OPS sent journal write failed (%s)", exc)
             return removed
+
+    def _journal_sent(self, events: list[dict[str, Any]]) -> None:
+        """Append to the sent journal; cut it to the newest 3/4 of its caps
+        when it is over a cap. Call with the lock held."""
+        at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        _append_lines(self.sent_path, [
+            _dumps({"event": e, "sent_at": at}) for e in events
+        ])
+        if self._sent is None:
+            self._sent = self._count_lines(self.sent_path)
+        else:
+            self._sent += len(events)
+        if (
+            self._sent <= MAX_SENT_ROWS
+            and os.path.getsize(self.sent_path) <= MAX_SENT_BYTES
+        ):
+            return
+        with open(self.sent_path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = [line.strip() for line in fh if line.strip()]
+        keep: list[str] = []
+        size = 0
+        for line in reversed(lines[-(MAX_SENT_ROWS * 3 // 4):]):
+            size += len(line.encode("utf-8")) + 1
+            if size > MAX_SENT_BYTES * 3 // 4:
+                break
+            keep.append(line)
+        keep.reverse()
+        atomic_write_text(self.sent_path, "".join(k + "\n" for k in keep))
+        self._sent = len(keep)
 
     def park(self, event_ids: Iterable[str], reason: str) -> int:
         """Move pending events to the parked file with a reason.
@@ -302,37 +350,70 @@ class Outbox:
     def requeue_refused(self) -> int:
         """Move refused events back to the outbox, oldest first, while they
         fit. Call from one thread only (the sync worker)."""
-        if not os.path.exists(self.refused_path):
-            return 0
-        with open(self.refused_path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = [line.strip() for line in fh if line.strip()]
+        moved, left = self._requeue_file(self.refused_path, lambda row: row)
+        with self._lock:
+            self._refused = left
+        return moved
+
+    def unpark_all(self) -> int:
+        """Move parked events back to the outbox, oldest first, while they
+        fit. The server is idempotent: a stored event comes back as
+        ``duplicate``. Call from the sync worker thread only."""
+        moved, left = self._requeue_file(self._parked_path, lambda row: row["event"])
+        with self._lock:
+            self._parked = left
+        return moved
+
+    def resend_recent(self) -> int:
+        """Move sent-journal events back to the outbox, oldest first, while
+        they fit. Call from the sync worker thread only."""
+        moved, left = self._requeue_file(self.sent_path, lambda row: row["event"])
+        with self._lock:
+            self._sent = left
+        return moved
+
+    def _requeue_file(self, path: str, event_of: Any) -> tuple[int, int]:
+        """Append the events stored in ``path`` to the outbox until it is
+        full. Moved rows leave ``path``; unreadable rows stay. Returns
+        (moved, rows left)."""
+        if not os.path.exists(path):
+            return 0, 0
+        with self._lock:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                lines = [line.strip() for line in fh if line.strip()]
         kept: list[str] = []
         moved = 0
-        for index, line in enumerate(lines):
-            try:
-                self.append(json.loads(line))
-            except OutboxFull:
-                kept = lines[index:]
-                break
-            except ValueError:
-                logger.warning("CK OPS refused file: bad line dropped")
-                continue
-            moved += 1
-        with self._lock:
-            self._refused = len(kept)
-            if len(kept) == len(lines):
-                return 0  # nothing fitted: leave the file as it is
-            if kept:
-                atomic_write_text(self.refused_path, "".join(k + "\n" for k in kept))
-            else:
-                os.remove(self.refused_path)
-        return moved
+        full = False
+        for line in lines:
+            if not full:
+                try:
+                    self.append(event_of(json.loads(line)))
+                    moved += 1
+                    continue
+                except OutboxFull:
+                    full = True
+                except (ValueError, TypeError, KeyError):
+                    logger.warning("CK OPS: unreadable row kept in %s", path)
+            kept.append(line)
+        if moved:
+            with self._lock:
+                if kept:
+                    atomic_write_text(path, "".join(k + "\n" for k in kept))
+                else:
+                    os.remove(path)
+        return moved, len(kept)
 
     def refused_count(self) -> int:
         with self._lock:
             if self._refused is None:
                 self._refused = self._count_lines(self.refused_path)
             return self._refused
+
+    def sent_count(self) -> int:
+        with self._lock:
+            if self._sent is None:
+                self._sent = self._count_lines(self.sent_path)
+            return self._sent
 
     @staticmethod
     def _count_lines(path: str) -> int:

@@ -4,13 +4,15 @@ Created only when CK OPS is enabled. It receives the worker signals
 (``pendingChanged``, ``parkedChanged``, ``materialsLostChanged``,
 ``refusedChanged``, ``stateChanged``) through queued
 connections and only repaints its own text. It holds no reference to the
-worker and does no I/O.
+worker and does no I/O. Its right-click menu only emits
+``resendParkedRequested`` / ``resendRecentRequested``; the bridge connects
+them to the worker.
 """
 
 from __future__ import annotations
 
-from PyQt5.QtCore import pyqtSlot
-from PyQt5.QtWidgets import QLabel
+from PyQt5.QtCore import pyqtSignal, pyqtSlot
+from PyQt5.QtWidgets import QLabel, QMenu
 
 STATE_OK = "ok"
 STATE_OFFLINE = "offline"
@@ -25,6 +27,9 @@ TEXT_AUTH_ERROR = "CK OPS key rejected"
 TEXT_NOT_ACCEPTED = "CK OPS: event not accepted ({n})"
 TEXT_PARKED = " ⚠ {n} parked"
 TEXT_MATERIALS_LOST = " ⚠ materials not sent"
+TEXT_MENU_HINT = "\nRight-click: resend parked or recent events"
+ACTION_RESEND_PARKED = "Resend parked events"
+ACTION_RESEND_RECENT = "Resend recent events"
 
 
 def status_text(state: str, pending: int, refused: int = 0) -> str:
@@ -56,6 +61,9 @@ def parked_tooltip(parked: int, materials_lost: int = 0) -> str:
 
 class CkopsStatusWidget(QLabel):
     """Permanent status-bar label for CK OPS."""
+
+    resendParkedRequested = pyqtSignal()
+    resendRecentRequested = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -104,6 +112,18 @@ class CkopsStatusWidget(QLabel):
         self._state = str(state)
         self._repaint()
 
+    def build_menu(self) -> QMenu:
+        """Right-click menu with the two resend actions."""
+        menu = QMenu(self)
+        menu.addAction(ACTION_RESEND_PARKED, self.resendParkedRequested.emit)
+        menu.addAction(ACTION_RESEND_RECENT, self.resendRecentRequested.emit)
+        return menu
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802 - Qt override
+        menu = self.build_menu()
+        menu.exec_(event.globalPos())
+        menu.deleteLater()
+
     def _repaint(self) -> None:
         text = status_text(self._state, self._pending, self._refused)
         if self._parked > 0:
@@ -111,4 +131,6 @@ class CkopsStatusWidget(QLabel):
         if self._materials_lost > 0:
             text += TEXT_MATERIALS_LOST
         self.setText(text)
-        self.setToolTip(parked_tooltip(self._parked, self._materials_lost))
+        self.setToolTip(
+            parked_tooltip(self._parked, self._materials_lost) + TEXT_MENU_HINT
+        )
