@@ -15,7 +15,7 @@ the worker thread:
 Backoff: 30 s, doubled per failure, capped at 600 s, reset on success.
 An auth error (401/403) waits the maximum at once.
 
-The worker talks to the GUI only through the four signals below. It
+The worker talks to the GUI only through the signals below. It
 never touches widgets and never takes the main window ``_busy`` lock.
 
 Outbox interface used (``ckops_outbox.Outbox``): ``append(event)``,
@@ -108,6 +108,9 @@ class CkopsSyncWorker(QThread):
     #: Count of events kept in the refused file because the outbox is full.
     refusedChanged = pyqtSignal(int)
     stateChanged = pyqtSignal(str)
+    #: (jmck_ref, stage) of a request that was not kept (outbox full or a
+    #: disk error). The stage is not marked; the bridge may submit it again.
+    stageNotKept = pyqtSignal(str, str)
 
     def __init__(
         self,
@@ -303,6 +306,7 @@ class CkopsSyncWorker(QThread):
         if event is None:
             return
         if not self._append(event):
+            self.stageNotKept.emit(ref, stage)
             return
         if lost_reason:
             self._note_materials_lost(ref, lost_reason)

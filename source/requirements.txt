@@ -3,3 +3,5 @@
 PyQt5>=5.15,<6
 pywin32>=306,<400
 requests>=2.31,<3
+# HTTPResponse.shutdown() (2.3+) ends a slow CK OPS answer at its deadline.
+urllib3>=2.3,<3

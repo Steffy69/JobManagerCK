@@ -135,14 +135,16 @@ def safe_text(value: Any) -> str:
 
 def _abort_read(response: Any) -> None:
     """Stop a blocked body read from another thread. ``shutdown()`` is the
-    urllib3 (2.3+) call that wakes a thread blocked in ``recv``."""
+    urllib3 (2.3+, pinned in requirements.txt) call that wakes a thread
+    blocked in ``recv``. Without it nothing is done here: a cross-thread
+    ``close()`` is not safe, so the read timeout ends the read."""
+    shutdown = getattr(getattr(response, "raw", None), "shutdown", None)
+    if not callable(shutdown):
+        logger.warning("CK OPS answer deadline: urllib3 has no shutdown()")
+        return
     try:
-        shutdown = getattr(getattr(response, "raw", None), "shutdown", None)
-        if callable(shutdown):
-            shutdown()
-        else:
-            response.close()
-    except Exception:  # noqa: BLE001 - the read is then cut by the socket timeout
+        shutdown()
+    except Exception:  # noqa: BLE001 - the read timeout then ends the read
         logger.debug("CK OPS answer abort failed", exc_info=False)
 
 
@@ -171,6 +173,8 @@ def _read_capped(response: Any) -> Optional[bytes]:
             return None
         raise
     finally:
+        # The timer can fire just before cancel(); ``expired`` then gives a
+        # retry for a full answer, which is safe (the server is idempotent).
         timer.cancel()
     # A shut-down socket can end the read early without an error.
     return None if expired.is_set() else b"".join(chunks)

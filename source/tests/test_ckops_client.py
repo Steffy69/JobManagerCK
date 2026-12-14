@@ -549,6 +549,46 @@ def test_trickling_server_is_cut_at_the_deadline(monkeypatch):
     assert out[0].remove_ids == frozenset()
 
 
+class NoShutdownResponse:
+    """An old urllib3 answer (no ``raw.shutdown``) that is slow but ends."""
+
+    def __init__(self, delay):
+        self.status_code = 200
+        self.raw = object()
+        self.delay = delay
+        self.close_threads = []
+
+    def iter_content(self, chunk_size=1):
+        yield b'{"results": '
+        threading.Event().wait(self.delay)
+        yield b"[]}"
+
+    def close(self):
+        self.close_threads.append(threading.current_thread())
+
+
+def test_deadline_without_shutdown_never_closes_from_the_timer(monkeypatch):
+    monkeypatch.setattr(ckops_client, "ANSWER_DEADLINE_S", 0.05)
+    response = NoShutdownResponse(delay=0.3)
+    client = CkopsClient(URL, KEY, session=FakeSession(response))
+
+    result = client.send([ev(1)])
+
+    assert result.outcome == ckops_client.OUTCOME_RETRY
+    assert response.close_threads == [threading.current_thread()]
+
+
+def test_requirements_pin_urllib3_with_shutdown():
+    import os
+    import re
+
+    path = os.path.join(os.path.dirname(ckops_client.__file__), "requirements.txt")
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    match = re.search(r"^urllib3>=(\d+)\.(\d+)", text, re.MULTILINE)
+    assert match and (int(match[1]), int(match[2])) >= (2, 3)
+
+
 def test_error_answer_is_closed():
     response = FakeResponse(503)
     CkopsClient(URL, KEY, session=FakeSession(response)).send([ev(1)])

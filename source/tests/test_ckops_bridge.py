@@ -45,6 +45,7 @@ class FakeWorker(QObject):
     materialsLostChanged = pyqtSignal(int)
     refusedChanged = pyqtSignal(int)
     stateChanged = pyqtSignal(str)
+    stageNotKept = pyqtSignal(str, str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -554,3 +555,74 @@ def test_status_widget_menu_asks_worker_to_resend(qtbot, bridge):
     actions["Resend parked events"].trigger()
     actions["Resend recent events"].trigger()
     assert worker.resends == ["parked", "recent"]
+
+
+# -- full outbox: files_ready is sent again by a later scan (review d11974c) --
+
+
+def test_unkept_files_ready_is_submitted_again_by_next_scan(
+    qtbot, tmp_path, monkeypatch, caplog
+):
+    import json
+    import threading
+
+    import ckops_client
+    import ckops_outbox
+    from ckops_client import SendResult
+    from ckops_events import build_event
+    from ckops_outbox import Outbox
+    from ckops_stages import StageRecord
+    from ckops_sync_worker import CkopsSyncWorker
+
+    class RetryClient:
+        def send(self, batch):  # keeps every event, so the outbox stays full
+            return SendResult(outcome=ckops_client.OUTCOME_RETRY, detail="test")
+
+        def close(self):
+            pass
+
+    outbox = Outbox(
+        path=str(tmp_path / "outbox.jsonl"),
+        parked_path=str(tmp_path / "parked.jsonl"),
+        corrupt_path=str(tmp_path / "corrupt.jsonl"),
+    )
+    filler = build_event("labels_printed", "x/filler", "Filler",
+                         occurred_at="2026-12-12T08:00:00+10:00")
+    outbox.append(filler)
+    used = len(json.dumps(filler, ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8")) + 1
+    monkeypatch.setattr(ckops_outbox, "MAX_OUTBOX_BYTES", used + 400)
+    monkeypatch.setattr(ckops_outbox, "RESERVED_BYTES", 0)
+    material = {"code": "WHMR16", "description": "White HMR", "sheets": 2,
+                "thickness_mm": 16, "width_mm": 1830, "length_mm": 3600}
+    materials = [{**material, "code": f"C{i:03d}"} for i in range(30)]
+    stages = StageRecord(path=str(tmp_path / "stages.json"))
+    worker = CkopsSyncWorker(RetryClient(), outbox, stages, base_backoff=3600,
+                             materials_fn=lambda paths: (materials, []))
+    bridge = CkopsBridge(worker, client=RetryClient())
+    forget = bridge._forget_submitted
+    seen_threads = []
+    bridge._forget_submitted = lambda ref, stage: (
+        seen_threads.append(threading.current_thread()), forget(ref, stage))
+    job = _job("FR")
+    caplog.set_level(logging.WARNING, logger="ckops_sync_worker")
+    bridge.start()
+    try:
+        bridge.on_jobs_scanned([job])
+        bridge.on_jobs_scanned([job])  # second identical scan: files_ready
+        qtbot.waitUntil(lambda: "next scan tries again" in caplog.text,
+                        timeout=3000)
+        qtbot.wait(50)  # deliver the worker signal to the GUI thread
+        assert all(e["stage"] != "files_ready" for e in outbox.pending())
+        assert seen_threads == [threading.main_thread()]
+
+        monkeypatch.setattr(ckops_outbox, "MAX_OUTBOX_BYTES", 10 * 1024 * 1024)
+        bridge.on_jobs_scanned([job])
+
+        def queued_with_materials():
+            ready = [e for e in outbox.pending() if e["stage"] == "files_ready"]
+            return len(ready) == 1 and len(ready[0]["materials"]) == 30
+
+        qtbot.waitUntil(queued_with_materials, timeout=3000)
+    finally:
+        bridge.shutdown()

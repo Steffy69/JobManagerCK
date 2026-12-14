@@ -140,11 +140,18 @@ class CkopsBridge:
         the worker. The label is connected first so it gets the first
         state and counts."""
         try:
+            self._worker.stageNotKept.connect(self._forget_submitted)
             if status_bar is not None:
                 self._install_widget(status_bar)
             self._worker.start()
         except Exception:  # noqa: BLE001 - CK OPS must never stop the app
             logger.exception("CK OPS bridge could not start")
+
+    def _forget_submitted(self, ref: str, stage: str) -> None:
+        """The worker did not keep this request: let a later scan or action
+        submit it again. Connected in ``start()`` on the GUI thread, so the
+        signal from the worker thread is delivered here (queued)."""
+        self._submitted.discard((ref, stage))
 
     def _install_widget(self, status_bar: Any) -> None:
         factory = self._widget_factory
