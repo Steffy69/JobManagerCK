@@ -1030,3 +1030,59 @@ def test_no_resend_without_request(store):
     worker._handle_resend_requests()
 
     assert outbox.parked_count() == 1
+
+
+# ---------------------------------------------------------------------------
+# error reports and heartbeat (CK OPS Diagnostics)
+# ---------------------------------------------------------------------------
+
+class DiagClient(FakeClient):
+    def __init__(self):
+        super().__init__()
+        self.reports = []
+
+    def send_diagnostics(self, events):
+        self.reports.append(list(events))
+        return True
+
+
+def test_reports_and_heartbeat_are_sent_at_most_every_minute(store, tmp_path):
+    from diag_outbox import DiagOutbox
+
+    outbox, stages = store
+    clock = FakeClock()
+    box = DiagOutbox(str(tmp_path / "diag.jsonl"))
+    box.add({"app": "jobmanagerck", "kind": "log", "message": "x"})
+    client = DiagClient()
+    worker = CkopsSyncWorker(client, outbox, stages, clock=clock, diag=box, version="2.6.0")
+    worker._diag_cycle()
+    sent = client.reports[0]
+    assert [e["kind"] for e in sent] == ["heartbeat", "log"]
+    assert sent[0]["context"] == {"pending": 0, "parked": 0, "refused": 0, "materials_lost": 0}
+    assert sent[0]["version"] == "2.6.0" and box.count() == 0
+    box.add({"app": "jobmanagerck", "kind": "log", "message": "y"})
+    clock.now += 30
+    worker._diag_cycle()
+    assert len(client.reports) == 1  # not yet due
+    clock.now += 31
+    worker._diag_cycle()
+    assert [e["kind"] for e in client.reports[1]] == ["log"]  # no heartbeat before 30 min
+
+
+def test_reports_wait_while_ckops_is_offline(store, tmp_path):
+    from diag_outbox import DiagOutbox
+
+    outbox, stages = store
+    box = DiagOutbox(str(tmp_path / "diag.jsonl"))
+    box.add({"app": "jobmanagerck", "kind": "log", "message": "x"})
+    client = DiagClient()
+    worker = CkopsSyncWorker(client, outbox, stages, clock=FakeClock(), diag=box)
+    worker._last_state = "offline"
+    worker._diag_cycle()
+    assert client.reports == [] and box.count() == 1
+
+
+def test_no_diag_means_no_wake_up(store):
+    outbox, stages = store
+    worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock())
+    assert worker._wait_timeout() is None

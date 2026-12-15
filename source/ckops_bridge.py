@@ -337,6 +337,7 @@ def create_bridge(
         from ckops_stages import StageRecord
         from ckops_sync_worker import CkopsSyncWorker
 
+        import diag_outbox
         from updater import CURRENT_VERSION
 
         client = CkopsClient(
@@ -347,7 +348,8 @@ def create_bridge(
             path=outbox_path, parked_path=parked_path, corrupt_path=corrupt_path
         )
         stages = StageRecord(path=stages_path)
-        worker = CkopsSyncWorker(client, outbox, stages)
+        worker = CkopsSyncWorker(client, outbox, stages, diag=diag_outbox.default_outbox(),
+                                 version=CURRENT_VERSION)
     except Exception as exc:  # noqa: BLE001 - run without CK OPS
         logger.error(
             "CK OPS client could not start (%s); running without it",

@@ -89,7 +89,8 @@ def test_request_shape_url_header_timeout():
 
     call = session.calls[0]
     assert call["url"] == "https://ckops.example.test/api/ingest/jobmanagerck/events"
-    assert call["headers"] == {"X-CKOPS-Key": KEY}
+    assert call["headers"]["X-CKOPS-Key"] == KEY and "X-Client-Version" not in call["headers"]
+    assert len(call["headers"]["X-Request-ID"]) == 32
     assert call["timeout"] == ckops_client.REQUEST_TIMEOUT
     assert call["json"] == {"events": [ev(1)]}
     assert call["allow_redirects"] is False
@@ -99,7 +100,8 @@ def test_request_shape_url_header_timeout():
 def test_send_names_the_client_version_when_given() -> None:
     session = FakeSession(FakeResponse(200, results(("id-1", "applied", ""))))
     CkopsClient(URL, KEY, session=session, client_version="2.5.0").send([ev(1)])
-    assert session.calls[0]["headers"] == {"X-CKOPS-Key": KEY, "X-Client-Version": "jobmanagerck/2.5.0"}
+    headers = session.calls[0]["headers"]
+    assert headers["X-Client-Version"] == "jobmanagerck/2.5.0" and set(headers) == {"X-CKOPS-Key", "X-Client-Version", "X-Request-ID"}
 
 
 def test_empty_batch_makes_no_request():
@@ -628,3 +630,24 @@ def test_hostile_unknown_status_is_logged_short(caplog):
 def test_safe_text():
     assert ckops_client.safe_text("a\r\n\tb\u200b c") == "a b c"
     assert len(ckops_client.safe_text("x" * 1000)) == 200
+
+
+def test_send_diagnostics_posts_to_its_route_and_drops_on_failure() -> None:
+    session = FakeSession(FakeResponse(200, {}), FakeResponse(404, {}))
+    client = CkopsClient(URL, KEY, session=session, client_version="2.6.0")
+    assert client.send_diagnostics([{"app": "jobmanagerck"}] * 25) is True
+    call = session.calls[0]
+    assert call["url"] == "https://ckops.example.test/api/ingest/jobmanagerck/diagnostics"
+    assert len(call["json"]["events"]) == ckops_client.MAX_DIAG_BATCH
+    assert call["allow_redirects"] is False and call["timeout"] == ckops_client.DIAG_TIMEOUT
+    assert client.send_diagnostics([{"app": "jobmanagerck"}]) is False  # 404 from an older CK OPS
+
+
+def test_send_diagnostics_never_raises_or_logs_the_key(caplog) -> None:
+    class Boom:
+        def post(self, *a, **k):
+            raise ConnectionError(f"failed with headers X-CKOPS-Key: {KEY}")
+
+    caplog.set_level(logging.DEBUG)
+    assert CkopsClient(URL, KEY, session=Boom()).send_diagnostics([{"a": 1}]) is False
+    assert KEY not in caplog.text

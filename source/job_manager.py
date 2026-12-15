@@ -1107,7 +1107,7 @@ class JobManager(QMainWindow):
 if __name__ == "__main__":
     from app_logging import setup_logging
 
-    setup_logging()
+    setup_logging(version=CURRENT_VERSION)
     logger.info("Job Manager CK v%s starting", CURRENT_VERSION)
     app = QApplication(sys.argv)
     # Apply the accessibility font size BEFORE any widget is created so

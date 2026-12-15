@@ -66,6 +66,10 @@ MAX_EVENT_BYTES = 1_500_000
 MAX_SINGLE_TIMEOUTS = 3
 
 #: Values sent on ``stateChanged``.
+#: Error reports go to CK OPS at most this often; a heartbeat every HEARTBEAT_S.
+DIAG_FLUSH_S = 60.0
+HEARTBEAT_S = 1800.0
+
 STATE_OK = "ok"
 STATE_OFFLINE = "offline"
 STATE_AUTH_ERROR = "auth_error"
@@ -124,6 +128,8 @@ class CkopsSyncWorker(QThread):
         drain_budget: float = SHUTDOWN_DRAIN_S,
         clock: Callable[[], float] = time.monotonic,
         parent: Any = None,
+        diag: Any = None,
+        version: str = "",
     ) -> None:
         super().__init__(parent)
         self._client = client
@@ -134,6 +140,11 @@ class CkopsSyncWorker(QThread):
         self._max_backoff = float(max_backoff)
         self._drain_budget = float(drain_budget)
         self._clock = clock
+        # Error reports (diag_outbox.DiagOutbox) and heartbeats; None = off.
+        self._diag = diag
+        self._version = version
+        self._next_diag_at = 0.0
+        self._next_heartbeat_at = 0.0
 
         self._intake: "queue.Queue[StageRequest]" = queue.Queue()
         self._wake = threading.Event()
@@ -210,6 +221,7 @@ class CkopsSyncWorker(QThread):
                 self._handle_resend_requests()
                 if self._send_due():
                     self._safe_send_cycle()
+                self._diag_cycle()
                 if self._should_stop():
                     break
                 self._wake.wait(self._wait_timeout())
@@ -258,9 +270,46 @@ class CkopsSyncWorker(QThread):
         return self._clock() >= self._next_send_at
 
     def _wait_timeout(self) -> Optional[float]:
+        diag_wait = None if self._diag is None else max(0.0, self._next_diag_at - self._clock())
         if not self._retry_pending and self._safe_count("count") <= 0:
-            return None  # nothing to send: sleep until submit() or stop()
-        return max(0.0, self._next_send_at - self._clock())
+            return diag_wait  # nothing to send: sleep until submit(), stop() or the next report
+        send_wait = max(0.0, self._next_send_at - self._clock())
+        return send_wait if diag_wait is None else min(send_wait, diag_wait)
+
+    # ------------------------------------------------------------------
+    # error reports (CK OPS Diagnostics)
+    # ------------------------------------------------------------------
+
+    def _diag_cycle(self) -> None:
+        """Send queued error reports (max 20) and the heartbeat, at most every
+        DIAG_FLUSH_S. Skipped while CK OPS is offline or refuses the key, so
+        the reports wait (the queue keeps the newest 50). A failed post drops
+        them; it never changes the sync state."""
+        if self._diag is None or self._clock() < self._next_diag_at:
+            return
+        self._next_diag_at = self._clock() + DIAG_FLUSH_S
+        if self._last_state not in (None, STATE_OK):
+            return
+        send = getattr(self._client, "send_diagnostics", None)
+        if send is None:
+            return
+        try:
+            import diag_outbox
+
+            events = []
+            if self._clock() >= self._next_heartbeat_at:
+                self._next_heartbeat_at = self._clock() + HEARTBEAT_S
+                events.append(diag_outbox.heartbeat_event(self._version, {
+                    "pending": self._safe_count("count"),
+                    "parked": self._safe_count("parked_count"),
+                    "refused": self._safe_count("refused_count"),
+                    "materials_lost": self._safe_count("materials_lost_count"),
+                }))
+            events += self._diag.take(20 - len(events))
+            if events:
+                send(events)
+        except Exception:  # noqa: BLE001 - reports are best effort
+            logger.debug("CK OPS diagnostics cycle failed")
 
     # ------------------------------------------------------------------
     # intake

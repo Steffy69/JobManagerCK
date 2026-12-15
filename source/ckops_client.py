@@ -39,6 +39,7 @@ import json
 import logging
 import threading
 import unicodedata
+import uuid
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
@@ -46,6 +47,14 @@ logger = logging.getLogger(__name__)
 
 #: Path of the ingest endpoint, appended to the configured base URL.
 INGEST_PATH = "/api/ingest/jobmanagerck/events"
+#: Error reports and heartbeats for the CK OPS Diagnostics screen.
+DIAG_PATH = "/api/ingest/jobmanagerck/diagnostics"
+#: A new id per request; CK OPS logs it, so a failure here and there match.
+REQUEST_ID_HEADER = "X-Request-ID"
+#: ``(connect, read)`` timeout for a diagnostics post; it is dropped on any failure.
+DIAG_TIMEOUT = (5, 10)
+#: Largest diagnostics batch the server accepts.
+MAX_DIAG_BATCH = 20
 
 #: Header that carries the API key.
 API_KEY_HEADER = "X-CKOPS-Key"
@@ -209,6 +218,7 @@ class CkopsClient:
         if not key:
             raise ValueError("CK OPS api key is empty")
         self._endpoint = url.rstrip("/") + INGEST_PATH
+        self._diag_endpoint = url.rstrip("/") + DIAG_PATH
         self._key = key
         self._session = session
         self._client_version = client_version
@@ -249,14 +259,12 @@ class CkopsClient:
         if len(batch) > MAX_BATCH:
             raise ValueError(f"batch too large: {len(batch)} > {MAX_BATCH}")
 
+        request_id = uuid.uuid4().hex
         try:
             response = self._get_session().post(
                 self._endpoint,
                 json={"events": batch},
-                headers={
-                    API_KEY_HEADER: self._key,
-                    **({CLIENT_VERSION_HEADER: f"jobmanagerck/{self._client_version}"} if self._client_version else {}),
-                },
+                headers=self._headers(request_id),
                 timeout=REQUEST_TIMEOUT,
                 allow_redirects=False,
                 stream=True,
@@ -285,7 +293,40 @@ class CkopsClient:
                     detail="answer too large",
                 )
             return self._classify_ok(batch, body)
+        # The ref finds the server's own log line on the CK OPS Diagnostics screen.
+        logger.info("CK OPS answered HTTP %s (Error ref %s)", status, request_id[:8])
         return self._classify_error(batch, status)
+
+    def _headers(self, request_id: str) -> dict:
+        return {
+            API_KEY_HEADER: self._key,
+            REQUEST_ID_HEADER: request_id,
+            **({CLIENT_VERSION_HEADER: f"jobmanagerck/{self._client_version}"} if self._client_version else {}),
+        }
+
+    def send_diagnostics(self, events: Sequence[dict]) -> bool:
+        """Post up to ``MAX_DIAG_BATCH`` error reports. True when CK OPS took
+        them. Any failure (also 404 from an older CK OPS) drops them: no retry,
+        and only a DEBUG line, so a report never makes another report."""
+        batch = list(events)[:MAX_DIAG_BATCH]
+        if not batch:
+            return True
+        try:
+            response = self._get_session().post(
+                self._diag_endpoint,
+                json={"events": batch},
+                headers=self._headers(uuid.uuid4().hex),
+                timeout=DIAG_TIMEOUT,
+                allow_redirects=False,
+                stream=True,
+            )
+            try:
+                return getattr(response, "status_code", None) == 200
+            finally:
+                response.close()
+        except Exception as exc:  # noqa: BLE001 - reports are best effort
+            logger.debug("CK OPS diagnostics not sent: %s", type(exc).__name__)
+            return False
 
     # ------------------------------------------------------------------
     # classification
