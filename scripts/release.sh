@@ -9,7 +9,8 @@
 #
 # Does:
 #   1. Refuses to run from a dirty working tree (the exe is built from the
-#      tree, and a release must ship exactly what the repo records)
+#      tree, and a release must ship exactly what the repo records), and
+#      refuses empty or malformed pinned keys (source/check_release_keys.py)
 #   2. Bumps CURRENT_VERSION in source/updater.py (verified, not hoped)
 #   3. Runs pytest (aborts on failure)
 #   4. Rebuilds dist/JobManager.exe via PyInstaller
@@ -50,6 +51,12 @@ fi
 if [ -n "$(cd "$REPO_ROOT" && git status --porcelain -- source/ scripts/ releases/)" ]; then
   echo "ERROR: uncommitted changes in the working tree." >&2
   echo "Commit (or stash) them first — the release must match the repo." >&2
+  exit 1
+fi
+
+# -- 1b. pinned release keys -------------------------------------------------
+# An exe with no valid pinned key refuses every later update: never ship one.
+if ! "$PYTHON" "$SOURCE_DIR/check_release_keys.py"; then
   exit 1
 fi
 
