@@ -3,6 +3,7 @@ integrity/cancel, and the apply_update safety guard."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -195,6 +196,37 @@ class _FakeResponse:
         yield from self._chunks
 
 
+GOOD_SHA = hashlib.sha256(b"x" * 10 + b"y" * 5).hexdigest()
+
+
+def test_changed_download_fails_the_signed_sha256(_qapp, tmp_path, monkeypatch) -> None:
+    _fake_requests(monkeypatch, [b"x" * 10, b"z" * 5], content_length=15)
+    downloader = UpdateDownloader("https://example/exe", expected_size=15, expected_sha256=GOOD_SHA)
+
+    success, message = _run_downloader(monkeypatch, tmp_path, downloader)[0]
+    assert success is False
+    assert "SHA-256" in message
+    assert not os.path.exists(tmp_path / "JobManager_update.exe")
+
+
+def test_download_without_signed_hash_is_refused(_qapp, tmp_path, monkeypatch) -> None:
+    _fake_requests(monkeypatch, [b"x" * 15], content_length=15)
+    downloader = UpdateDownloader("https://example/exe", expected_size=15)
+
+    success, message = _run_downloader(monkeypatch, tmp_path, downloader)[0]
+    assert success is False
+    assert "signed" in message
+
+
+def test_download_longer_than_signed_size_stops(_qapp, tmp_path, monkeypatch) -> None:
+    _fake_requests(monkeypatch, [b"x" * 10, b"y" * 5, b"!"], content_length=None)
+    downloader = UpdateDownloader("https://example/exe", expected_size=15, expected_sha256=GOOD_SHA)
+
+    success, message = _run_downloader(monkeypatch, tmp_path, downloader)[0]
+    assert success is False
+    assert "larger" in message
+
+
 def _fake_requests(monkeypatch, chunks, content_length):
     fake = types.SimpleNamespace(
         get=lambda *a, **k: _FakeResponse(chunks, content_length),
@@ -216,7 +248,7 @@ def _run_downloader(monkeypatch, tmp_path, downloader):
 
 def test_download_success(_qapp, tmp_path, monkeypatch) -> None:
     _fake_requests(monkeypatch, [b"x" * 10, b"y" * 5], content_length=15)
-    downloader = UpdateDownloader("https://example/exe", expected_size=15)
+    downloader = UpdateDownloader("https://example/exe", expected_size=15, expected_sha256=GOOD_SHA)
 
     finished = _run_downloader(monkeypatch, tmp_path, downloader)
 
@@ -231,7 +263,7 @@ def test_truncated_download_fails_and_removes_partial(
     """A proxy cutting the stream short must not hand a broken exe to
     apply_update — that would brick the install."""
     _fake_requests(monkeypatch, [b"x" * 10], content_length=15)
-    downloader = UpdateDownloader("https://example/exe", expected_size=15)
+    downloader = UpdateDownloader("https://example/exe", expected_size=15, expected_sha256=GOOD_SHA)
 
     finished = _run_downloader(monkeypatch, tmp_path, downloader)
 
@@ -245,7 +277,7 @@ def test_cancel_emits_sentinel_and_removes_partial(
     _qapp, tmp_path, monkeypatch
 ) -> None:
     _fake_requests(monkeypatch, [b"x" * 10, b"y" * 5], content_length=15)
-    downloader = UpdateDownloader("https://example/exe")
+    downloader = UpdateDownloader("https://example/exe", expected_size=15, expected_sha256=GOOD_SHA)
     downloader.isInterruptionRequested = lambda: True  # type: ignore[method-assign]
 
     finished = _run_downloader(monkeypatch, tmp_path, downloader)

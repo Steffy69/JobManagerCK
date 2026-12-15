@@ -14,7 +14,12 @@
 #   3. Runs pytest (aborts on failure)
 #   4. Rebuilds dist/JobManager.exe via PyInstaller
 #   5. Commits the version bump and pushes to origin/main
-#   6. Creates a GitHub release with the exe as the asset
+#   6. Signs a release manifest (CK release key, DPAPI-sealed on this laptop)
+#   7. Creates a GitHub release with the exe, the manifest and its signature.
+#      The app refuses any release without a valid signature.
+#
+# Signing tool: CK OPS deploy/signing/ck_sign.py. Override with CK_SIGN and
+# CK_SIGN_PYTHON (needs the cryptography package).
 
 set -euo pipefail
 
@@ -29,6 +34,16 @@ PYTEST_TMP="${LOCALAPPDATA:-$HOME}/Temp/jmck-release-pytest"
 
 if ! command -v "$PYTHON" >/dev/null 2>&1; then
   PYTHON="python"
+fi
+
+CKOPS_REPO="${CKOPS_REPO:-C:/Users/stefa/Documents/Projects/CK OPS/Continental-Kitchens}"
+CK_SIGN="${CK_SIGN:-$CKOPS_REPO/deploy/signing/ck_sign.py}"
+CK_SIGN_PYTHON="${CK_SIGN_PYTHON:-$CKOPS_REPO/backend/.venv/Scripts/python.exe}"
+MANIFEST="$SOURCE_DIR/dist/jobmanager-manifest.json"
+if [ ! -f "$CK_SIGN" ] || [ ! -x "$CK_SIGN_PYTHON" ]; then
+  echo "ERROR: signing tool not found ($CK_SIGN, $CK_SIGN_PYTHON)." >&2
+  echo "Set CK_SIGN / CK_SIGN_PYTHON. Unsigned releases are refused by the app." >&2
+  exit 1
 fi
 
 # -- 1. clean tree ----------------------------------------------------------
@@ -84,9 +99,15 @@ fi
 EXE_SIZE=$(du -h "$DIST_EXE" | cut -f1)
 echo "   built: $DIST_EXE ($EXE_SIZE)"
 
-# -- 5. commit + push -------------------------------------------------------
+# -- 5. commit + sign + push ------------------------------------------------
 echo ">> Committing version bump"
 (cd "$REPO_ROOT" && git add source/updater.py && git commit -m "chore: bump version to $NEW")
+COMMIT=$(cd "$REPO_ROOT" && git rev-parse HEAD)
+
+echo ">> Signing the release manifest"
+"$CK_SIGN_PYTHON" "$CK_SIGN" manifest --product jobmanagerck --version "$NEW" \
+  --payload "$DIST_EXE" --commit "$COMMIT" --out "$MANIFEST"
+"$CK_SIGN_PYTHON" "$CK_SIGN" sign "$MANIFEST"
 
 echo ">> Pushing to origin/main"
 (cd "$REPO_ROOT" && git push origin main)
@@ -94,12 +115,12 @@ echo ">> Pushing to origin/main"
 # -- 6. release -------------------------------------------------------------
 echo ">> Creating GitHub release v$NEW"
 if [ -n "$NOTES_FILE" ] && [ -f "$NOTES_FILE" ]; then
-  (cd "$REPO_ROOT" && gh release create "v$NEW" "$DIST_EXE" --title "$TITLE" --notes-file "$NOTES_FILE")
+  (cd "$REPO_ROOT" && gh release create "v$NEW" "$DIST_EXE" "$MANIFEST" "$MANIFEST.sig" --title "$TITLE" --notes-file "$NOTES_FILE")
 else
   # Default notes: the commits since the last release. These are shown to
   # the operator in the update dialog, so a bare "Release vX" is noise.
   NOTES=$(cd "$REPO_ROOT" && git log --oneline "v$CURRENT"..HEAD 2>/dev/null || echo "Release v$NEW")
-  (cd "$REPO_ROOT" && gh release create "v$NEW" "$DIST_EXE" --title "$TITLE" --notes "$NOTES")
+  (cd "$REPO_ROOT" && gh release create "v$NEW" "$DIST_EXE" "$MANIFEST" "$MANIFEST.sig" --title "$TITLE" --notes "$NOTES")
 fi
 
 echo ""

@@ -1,5 +1,6 @@
 """Auto-update checker using GitHub Releases API."""
 
+import hashlib
 import json
 import logging
 import os
@@ -10,6 +11,9 @@ import time
 from typing import Optional
 
 from PyQt5.QtCore import QThread, pyqtSignal
+
+from release_keys import RELEASE_KEYS
+from update_verify import MAX_META_BYTES, UpdateRefused, verify_manifest
 
 # NOTE: ``requests`` is imported lazily inside the two methods that use it.
 # It pulls in urllib3, ssl, http.client, email and certifi — several hundred
@@ -24,6 +28,9 @@ GITHUB_API_URL = (
     "https://api.github.com/repos/Steffy69/JobManagerCK/releases/latest"
 )
 ASSET_NAME = "JobManager.exe"
+#: Signed by Stefan's release key (scripts/release.sh). A release without them is refused.
+MANIFEST_ASSET = "jobmanager-manifest.json"
+SIG_ASSET = MANIFEST_ASSET + ".sig"
 
 #: Cache of the last successful check. Skipping recent re-checks keeps a
 #: workshop full of machines behind one NAT inside GitHub's unauthenticated
@@ -100,7 +107,12 @@ class UpdateChecker(QThread):
                 self.up_to_date.emit(str(cache.get("latest", CURRENT_VERSION)))
                 return
 
-        info, not_modified = self._fetch_latest_release(cache.get("etag"))
+        try:
+            info, not_modified = self._fetch_latest_release(cache.get("etag"))
+        except UpdateRefused as exc:
+            logger.warning("Update refused: %s", exc)
+            self.error.emit(f"Update refused: {exc}")
+            return
 
         if not_modified:
             _write_check_cache({**cache, "last_check": time.time()})
@@ -164,25 +176,50 @@ class UpdateChecker(QThread):
         if not tag:
             return None, False
 
-        download_url = ""
-        asset_size = 0
-        for asset in data.get("assets", []):
-            if asset.get("name") == ASSET_NAME:
-                download_url = asset.get("browser_download_url", "")
-                asset_size = int(asset.get("size", 0) or 0)
-                break
-
+        urls = {
+            asset.get("name"): asset.get("browser_download_url", "")
+            for asset in data.get("assets", [])
+            if isinstance(asset, dict)
+        }
+        download_url = urls.get(ASSET_NAME, "")
         if not download_url:
             logger.warning("Release %s has no %s asset", tag, ASSET_NAME)
             return None, False
+        if not urls.get(MANIFEST_ASSET) or not urls.get(SIG_ASSET):
+            raise UpdateRefused(f"release {tag} is not signed")
+
+        try:
+            manifest_bytes = _get_small(urls[MANIFEST_ASSET])
+            sig_bytes = _get_small(urls[SIG_ASSET])
+        except (requests.RequestException, OSError) as e:
+            logger.debug("Release manifest download failed: %s", e)
+            return None, False
+        manifest = verify_manifest(manifest_bytes, sig_bytes, RELEASE_KEYS, ASSET_NAME)
+        if _parse_version(tag) != _parse_version(manifest["version"]):
+            raise UpdateRefused(f"release {tag} carries a manifest for {manifest['version']}")
 
         return {
             "version": tag,
             "release_notes": data.get("body", "") or "",
             "download_url": download_url,
-            "size": asset_size,
+            "size": manifest["size"],
+            "sha256": manifest["sha256"],
             "etag": resp.headers.get("ETag", ""),
         }, False
+
+
+def _get_small(url: str) -> bytes:
+    """A release manifest or signature: at most MAX_META_BYTES."""
+    import requests
+
+    resp = requests.get(url, stream=True, timeout=(3, 10))
+    resp.raise_for_status()
+    data = b""
+    for chunk in resp.iter_content(chunk_size=8192):
+        data += chunk
+        if len(data) > MAX_META_BYTES:
+            raise OSError("release manifest is too large")
+    return data
 
 
 #: Sentinel message emitted when the user cancels a download; the UI
@@ -201,10 +238,11 @@ class UpdateDownloader(QThread):
     progress = pyqtSignal(int)  # 0-100
     finished = pyqtSignal(bool, str)  # (success, tmp_path_or_error)
 
-    def __init__(self, download_url: str, expected_size: int = 0) -> None:
+    def __init__(self, download_url: str, expected_size: int = 0, expected_sha256: str = "") -> None:
         super().__init__()
         self._download_url = download_url
         self._expected_size = int(expected_size or 0)
+        self._expected_sha256 = expected_sha256
 
     def run(self) -> None:
         tmp_path = os.path.join(tempfile.gettempdir(), "JobManager_update.exe")
@@ -232,6 +270,8 @@ class UpdateDownloader(QThread):
 
         if not self._download_url:
             raise ValueError("No download_url provided")
+        if not self._expected_sha256 or not self._expected_size:
+            raise ValueError("No signed size and SHA-256 for this update")
 
         resp = requests.get(
             self._download_url, stream=True, timeout=(3, 30)
@@ -239,6 +279,7 @@ class UpdateDownloader(QThread):
         resp.raise_for_status()
         total = int(resp.headers.get("content-length", 0))
         downloaded = 0
+        digest = hashlib.sha256()
 
         with open(dest, "wb") as f:
             for chunk in resp.iter_content(chunk_size=65536):
@@ -247,7 +288,10 @@ class UpdateDownloader(QThread):
                 if not chunk:
                     continue
                 f.write(chunk)
+                digest.update(chunk)
                 downloaded += len(chunk)
+                if downloaded > self._expected_size:
+                    raise OSError("Download is larger than the signed size.")
                 if total > 0:
                     self.progress.emit(int(downloaded / total * 100))
 
@@ -262,6 +306,8 @@ class UpdateDownloader(QThread):
             )
         if downloaded == 0:
             raise OSError("Download produced an empty file.")
+        if digest.hexdigest() != self._expected_sha256:
+            raise OSError("Download does not match the signed SHA-256. The update was not installed.")
 
 
 def apply_update(tmp_exe: str) -> None:

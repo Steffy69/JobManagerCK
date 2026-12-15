@@ -93,6 +93,7 @@ class UpdateFlow(QObject):
         self._downloader = UpdateDownloader(
             download_url=info.get("download_url", ""),
             expected_size=info.get("size", 0),
+            expected_sha256=info.get("sha256", ""),
         )
         self._downloader.progress.connect(progress.setValue)
         # Cancel actually cancels: the worker checks the interruption flag

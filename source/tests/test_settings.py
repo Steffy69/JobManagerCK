@@ -267,3 +267,28 @@ def test_ckops_settings_dialog_update_keeps_ckops_fields():
     updated = update_settings(original, reverse_order=False)
     assert updated.ckops_enabled is True
     assert updated.ckops_api_key == _CKOPS_KEY
+
+
+@pytest.mark.parametrize("old", ["http://192.168.0.250:8000", "http://100.115.37.22:8000/"])
+def test_ckops_old_http_url_moves_to_https(tmp_path, old):
+    path = tmp_path / "settings.json"
+    _write(path, {"ckops_enabled": True, "ckops_url": old, "ckops_api_key": _CKOPS_KEY})
+    loaded = load_settings(path=str(path))
+    assert loaded.ckops_url == "https://ck-server.tailfe2ba2.ts.net"
+    assert loaded.ckops_enabled is True
+
+
+@pytest.mark.parametrize(
+    "url,ok",
+    [
+        ("http://ckops.example.test", False),
+        ("http://192.168.0.99:8000", False),
+        ("http://127.0.0.1:8000", True),
+        ("http://localhost:8000", True),
+        ("https://ckops.example.test", True),
+    ],
+)
+def test_ckops_plain_http_only_to_this_pc(tmp_path, url, ok):
+    path = tmp_path / "settings.json"
+    _write(path, {"ckops_enabled": True, "ckops_url": url, "ckops_api_key": _CKOPS_KEY})
+    assert load_settings(path=str(path)).ckops_enabled is ok

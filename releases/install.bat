@@ -5,10 +5,7 @@ echo  Installing Job Manager CK
 echo ============================================
 echo.
 
-set "SCRIPT_DIR=%~dp0"
-set "LOCAL_SOURCE=%SCRIPT_DIR%JobManager.exe"
-set "GITHUB_URL=https://github.com/Steffy69/JobManagerCK/releases/latest/download/JobManager.exe"
-set "FALLBACK_SOURCE=S:\Software\JobManagerCK\releases\JobManager.exe"
+set "BASE_URL=https://github.com/Steffy69/JobManagerCK/releases/latest/download"
 set "INSTALL_DIR=%LOCALAPPDATA%\JobManagerCK"
 set "EXE=%INSTALL_DIR%\JobManager.exe"
 set "BACKUP=%INSTALL_DIR%\JobManager.exe.bak"
@@ -16,44 +13,26 @@ set "LEGACY_DIR=C:\Program Files\JobManagerCK"
 set "DESKTOP=%USERPROFILE%\Desktop"
 set "SHORTCUT=%DESKTOP%\Job Manager CK.lnk"
 set "TEMP_DOWNLOAD=%TEMP%\JobManager_v21_download.exe"
+set "TEMP_MANIFEST=%TEMP%\jobmanager-manifest.json"
 set "SOURCE="
 
-if exist "%LOCAL_SOURCE%" (
-    set "SOURCE=%LOCAL_SOURCE%"
-    echo Source: local ^(next to installer^)
-    goto :have_source
-)
-
-echo Source: downloading from GitHub...
-echo   %GITHUB_URL%
-rem Remove any stale/partial download from a previous failed run — the
-rem success test below must reflect THIS download, not leftovers.
+rem Always the latest GitHub release. The exe must match the SHA-256 in the
+rem release manifest (the app itself also checks the Ed25519 signature on updates).
+echo Downloading the latest release from GitHub...
 if exist "%TEMP_DOWNLOAD%" del /f /q "%TEMP_DOWNLOAD%" >nul 2>&1
-powershell -NoProfile -Command "try { $ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '%GITHUB_URL%' -OutFile '%TEMP_DOWNLOAD%' -UseBasicParsing; exit 0 } catch { Write-Host $_.Exception.Message; exit 1 }"
-if not errorlevel 1 if exist "%TEMP_DOWNLOAD%" (
-    set "SOURCE=%TEMP_DOWNLOAD%"
-    echo Download complete.
-    goto :have_source
+if exist "%TEMP_MANIFEST%" del /f /q "%TEMP_MANIFEST%" >nul 2>&1
+powershell -NoProfile -Command "try { $ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '%BASE_URL%/jobmanager-manifest.json' -OutFile '%TEMP_MANIFEST%' -UseBasicParsing; Invoke-WebRequest -Uri '%BASE_URL%/JobManager.exe' -OutFile '%TEMP_DOWNLOAD%' -UseBasicParsing; $m = Get-Content -Raw '%TEMP_MANIFEST%' | ConvertFrom-Json; $h = (Get-FileHash '%TEMP_DOWNLOAD%' -Algorithm SHA256).Hash.ToLower(); if ($m.product -ne 'jobmanagerck' -or $h -ne $m.sha256) { Write-Host 'The download does not match the release manifest.'; exit 2 }; Write-Host ('Version ' + $m.version + ', SHA-256 checked.'); exit 0 } catch { Write-Host $_.Exception.Message; exit 1 }"
+if errorlevel 1 (
+    if exist "%TEMP_DOWNLOAD%" del /f /q "%TEMP_DOWNLOAD%" >nul 2>&1
+    echo.
+    echo ERROR: Could not get a checked JobManager.exe from GitHub.
+    echo Check the internet connection and try again. If it stays, tell Stefan.
+    pause
+    exit /b 1
 )
+set "SOURCE=%TEMP_DOWNLOAD%"
+echo Download complete.
 
-echo GitHub download failed, trying S drive fallback...
-if exist "%FALLBACK_SOURCE%" (
-    set "SOURCE=%FALLBACK_SOURCE%"
-    echo Source: S drive fallback
-    goto :have_source
-)
-
-echo.
-echo ERROR: Could not obtain JobManager.exe
-echo   - Tried local: %LOCAL_SOURCE%
-echo   - Tried GitHub: %GITHUB_URL%
-echo   - Tried S drive: %FALLBACK_SOURCE%
-echo.
-echo Check your internet connection or the S drive mapping.
-pause
-exit /b 1
-
-:have_source
 echo.
 
 echo Stopping any running Job Manager CK instances...
@@ -89,6 +68,7 @@ if errorlevel 1 (
 )
 
 if exist "%TEMP_DOWNLOAD%" del /f /q "%TEMP_DOWNLOAD%" >nul 2>&1
+if exist "%TEMP_MANIFEST%" del /f /q "%TEMP_MANIFEST%" >nul 2>&1
 
 echo Removing stale desktop shortcut...
 if exist "%SHORTCUT%" del /f /q "%SHORTCUT%"

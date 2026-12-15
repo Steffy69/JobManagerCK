@@ -1,0 +1,58 @@
+{
+  "comment": "TEST vectors only. The seed is public; never pin this key in a real build.",
+  "payload_b64": "aGVsbG8gY2sK",
+  "keys": {
+    "format": 1,
+    "keys": [
+      {
+        "key_id": "ae44f3f761879b5b",
+        "public_key": "GR2VmChKfN8qXD3w+zq7rvuL930aBjco088n1InDnn8=",
+        "role": "primary"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "valid-ckops-desktop",
+      "product": "ckops-desktop",
+      "manifest": "{\n  \"format\": 1,\n  \"product\": \"ckops-desktop\",\n  \"version\": \"9.0.0\",\n  \"file\": \"JobManager.exe\",\n  \"size\": 9,\n  \"sha256\": \"942bbdf23b3b08546424d314962edc297b9a2715d5f70e326ea6ae98fd78a989\",\n  \"released_utc\": \"2026-12-15T00:00:00Z\",\n  \"commit\": \"0000000000000000000000000000000000000000\"\n}\n",
+      "sig": "{\"format\": 1, \"key_id\": \"ae44f3f761879b5b\", \"sig\": \"GyxJOYTLzMh0DD4kYFFFNd+gowAUXA/ZE/WXtH4gdpLgZ1k5Tm3vT6jaodV6sk6lwNPvPqk+ESSucDVQXwzOBQ==\"}\n",
+      "ok": true
+    },
+    {
+      "name": "valid-ckops-server",
+      "product": "ckops-server",
+      "manifest": "{\n  \"format\": 1,\n  \"product\": \"ckops-server\",\n  \"version\": \"9.0.0\",\n  \"file\": \"JobManager.exe\",\n  \"size\": 9,\n  \"sha256\": \"942bbdf23b3b08546424d314962edc297b9a2715d5f70e326ea6ae98fd78a989\",\n  \"released_utc\": \"2026-12-15T00:00:00Z\",\n  \"commit\": \"0000000000000000000000000000000000000000\"\n}\n",
+      "sig": "{\"format\": 1, \"key_id\": \"ae44f3f761879b5b\", \"sig\": \"Bue7NqeRRE3n8c/dsXgPiBidLmCAPpgVm2vtFW0ivUHlg/DOpFKf/7bRECIqfmMCpnkUJKLBebOGbNKKq51cAg==\"}\n",
+      "ok": true
+    },
+    {
+      "name": "valid-jobmanagerck",
+      "product": "jobmanagerck",
+      "manifest": "{\n  \"format\": 1,\n  \"product\": \"jobmanagerck\",\n  \"version\": \"9.0.0\",\n  \"file\": \"JobManager.exe\",\n  \"size\": 9,\n  \"sha256\": \"942bbdf23b3b08546424d314962edc297b9a2715d5f70e326ea6ae98fd78a989\",\n  \"released_utc\": \"2026-12-15T00:00:00Z\",\n  \"commit\": \"0000000000000000000000000000000000000000\"\n}\n",
+      "sig": "{\"format\": 1, \"key_id\": \"ae44f3f761879b5b\", \"sig\": \"sZQ2oH0tuBetTNulTAvcWUpzxHTZKMrcEvoPtHcL8w9yw5G+pzPTa2yKClaYPHGSwV+WMzeqT4U2ppF+JrztCw==\"}\n",
+      "ok": true
+    },
+    {
+      "name": "tampered-manifest",
+      "product": "jobmanagerck",
+      "manifest": "{\n  \"format\": 1,\n  \"product\": \"jobmanagerck\",\n  \"version\": \"9.0.1\",\n  \"file\": \"JobManager.exe\",\n  \"size\": 9,\n  \"sha256\": \"942bbdf23b3b08546424d314962edc297b9a2715d5f70e326ea6ae98fd78a989\",\n  \"released_utc\": \"2026-12-15T00:00:00Z\",\n  \"commit\": \"0000000000000000000000000000000000000000\"\n}\n",
+      "sig": "{\"format\": 1, \"key_id\": \"ae44f3f761879b5b\", \"sig\": \"sZQ2oH0tuBetTNulTAvcWUpzxHTZKMrcEvoPtHcL8w9yw5G+pzPTa2yKClaYPHGSwV+WMzeqT4U2ppF+JrztCw==\"}\n",
+      "ok": false
+    },
+    {
+      "name": "wrong-product",
+      "product": "ckops-desktop",
+      "manifest": "{\n  \"format\": 1,\n  \"product\": \"jobmanagerck\",\n  \"version\": \"9.0.0\",\n  \"file\": \"JobManager.exe\",\n  \"size\": 9,\n  \"sha256\": \"942bbdf23b3b08546424d314962edc297b9a2715d5f70e326ea6ae98fd78a989\",\n  \"released_utc\": \"2026-12-15T00:00:00Z\",\n  \"commit\": \"0000000000000000000000000000000000000000\"\n}\n",
+      "sig": "{\"format\": 1, \"key_id\": \"ae44f3f761879b5b\", \"sig\": \"sZQ2oH0tuBetTNulTAvcWUpzxHTZKMrcEvoPtHcL8w9yw5G+pzPTa2yKClaYPHGSwV+WMzeqT4U2ppF+JrztCw==\"}\n",
+      "ok": false
+    },
+    {
+      "name": "unpinned-key",
+      "product": "jobmanagerck",
+      "manifest": "{\n  \"format\": 1,\n  \"product\": \"jobmanagerck\",\n  \"version\": \"9.0.0\",\n  \"file\": \"JobManager.exe\",\n  \"size\": 9,\n  \"sha256\": \"942bbdf23b3b08546424d314962edc297b9a2715d5f70e326ea6ae98fd78a989\",\n  \"released_utc\": \"2026-12-15T00:00:00Z\",\n  \"commit\": \"0000000000000000000000000000000000000000\"\n}\n",
+      "sig": "{\"format\": 1, \"key_id\": \"5ee1f4051343c4e2\", \"sig\": \"0BKVaqhYyYICcUPFgm4U1hZXZljPMY9YTDuY5fJYwQ6LKBIedYPEzE/eE4H/JxGF9agrbojiiEPDzGGEmjM4Aw==\"}\n",
+      "ok": false
+    }
+  ]
+}

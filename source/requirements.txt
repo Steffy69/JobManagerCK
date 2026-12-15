@@ -5,3 +5,5 @@ pywin32>=306,<400
 requests>=2.31,<3
 # HTTPResponse.shutdown() (2.3+) ends a slow CK OPS answer at its deadline.
 urllib3>=2.3,<3
+# Ed25519 check of signed updates (update_verify.py).
+cryptography>=46,<52

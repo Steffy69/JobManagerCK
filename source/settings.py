@@ -24,6 +24,12 @@ _MIN_POLL_INTERVAL_MS = 1000
 _MIN_FONT_SIZE = 7
 _MAX_FONT_SIZE = 24
 
+#: CK OPS moved to HTTPS through Tailscale (CK OPS 1.7). The old plain-http
+#: addresses map to the new name when settings load, so no PC needs a hand edit.
+CKOPS_HTTPS_URL = "https://ck-server.tailfe2ba2.ts.net"
+_OLD_CKOPS_URLS = frozenset({"http://192.168.0.250:8000", "http://100.115.37.22:8000"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
 
 @dataclass(frozen=True)
 class AppSettings:
@@ -98,12 +104,15 @@ def _coerce_material_priority(value: Any) -> tuple[str, ...]:
 
 
 def _valid_ckops_url(url: str) -> bool:
-    """True for an absolute http(s) URL with a host."""
+    """True for an https URL with a host. Plain http only to this PC: the API key must not cross the network in clear."""
     try:
         parts = urlsplit(url)
+        host = parts.hostname
     except ValueError:
         return False
-    return parts.scheme in ("http", "https") and bool(parts.netloc)
+    if not parts.netloc or not host:
+        return False
+    return parts.scheme == "https" or (parts.scheme == "http" and host in _LOOPBACK_HOSTS)
 
 
 def _ckops_fields(data: dict[str, Any]) -> dict[str, Any]:
@@ -115,6 +124,8 @@ def _ckops_fields(data: dict[str, Any]) -> dict[str, Any]:
     raw_url = data.get("ckops_url", "")
     raw_key = data.get("ckops_api_key", "")
     url = raw_url.strip().rstrip("/") if isinstance(raw_url, str) else ""
+    if url in _OLD_CKOPS_URLS:
+        url = CKOPS_HTTPS_URL
     key = raw_key.strip() if isinstance(raw_key, str) else ""
     enabled = data.get("ckops_enabled", False) is True
     if enabled and not _valid_ckops_url(url):
