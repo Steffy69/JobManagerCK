@@ -285,7 +285,7 @@ class CkopsSyncWorker(QThread):
         DIAG_FLUSH_S. Skipped while CK OPS is offline or refuses the key, so
         the reports wait (the queue keeps the newest 50). A failed post drops
         them; it never changes the sync state."""
-        if self._diag is None or self._clock() < self._next_diag_at:
+        if self._diag is None or self._should_stop() or self._clock() < self._next_diag_at:
             return
         self._next_diag_at = self._clock() + DIAG_FLUSH_S
         if self._last_state not in (None, STATE_OK):

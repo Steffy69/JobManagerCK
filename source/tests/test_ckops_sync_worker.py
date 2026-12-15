@@ -1082,6 +1082,19 @@ def test_reports_wait_while_ckops_is_offline(store, tmp_path):
     assert client.reports == [] and box.count() == 1
 
 
+def test_no_reports_after_stop(store, tmp_path):
+    from diag_outbox import DiagOutbox
+
+    outbox, stages = store
+    box = DiagOutbox(str(tmp_path / "diag.jsonl"))
+    box.add({"app": "jobmanagerck", "kind": "log", "message": "x"})
+    client = DiagClient()
+    worker = CkopsSyncWorker(client, outbox, stages, clock=FakeClock(), diag=box)
+    worker._stopping.set()
+    worker._diag_cycle()
+    assert client.reports == [] and box.count() == 1
+
+
 def test_no_diag_means_no_wake_up(store):
     outbox, stages = store
     worker = CkopsSyncWorker(FakeClient(), outbox, stages, clock=FakeClock())
