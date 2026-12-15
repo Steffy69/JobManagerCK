@@ -49,6 +49,8 @@ INGEST_PATH = "/api/ingest/jobmanagerck/events"
 
 #: Header that carries the API key.
 API_KEY_HEADER = "X-CKOPS-Key"
+#: CK OPS logs each client version once (its bind-change gate). Holds no secret.
+CLIENT_VERSION_HEADER = "X-Client-Version"
 
 #: ``(connect, read)`` timeout in seconds for every request. Real 1.4 MB
 #: single events took up to 9 s on CK OPS.
@@ -201,7 +203,7 @@ class CkopsClient:
     lazily so module import stays cheap in the frozen exe).
     """
 
-    def __init__(self, url: str, key: str, session: Any = None) -> None:
+    def __init__(self, url: str, key: str, session: Any = None, client_version: str = "") -> None:
         if not url:
             raise ValueError("CK OPS url is empty")
         if not key:
@@ -209,6 +211,7 @@ class CkopsClient:
         self._endpoint = url.rstrip("/") + INGEST_PATH
         self._key = key
         self._session = session
+        self._client_version = client_version
 
     def __repr__(self) -> str:  # never show the key
         return f"CkopsClient(endpoint={self._endpoint!r})"
@@ -250,7 +253,10 @@ class CkopsClient:
             response = self._get_session().post(
                 self._endpoint,
                 json={"events": batch},
-                headers={API_KEY_HEADER: self._key},
+                headers={
+                    API_KEY_HEADER: self._key,
+                    **({CLIENT_VERSION_HEADER: f"jobmanagerck/{self._client_version}"} if self._client_version else {}),
+                },
                 timeout=REQUEST_TIMEOUT,
                 allow_redirects=False,
                 stream=True,

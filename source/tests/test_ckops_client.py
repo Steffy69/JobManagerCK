@@ -96,6 +96,12 @@ def test_request_shape_url_header_timeout():
     assert call["stream"] is True
 
 
+def test_send_names_the_client_version_when_given() -> None:
+    session = FakeSession(FakeResponse(200, results(("id-1", "applied", ""))))
+    CkopsClient(URL, KEY, session=session, client_version="2.5.0").send([ev(1)])
+    assert session.calls[0]["headers"] == {"X-CKOPS-Key": KEY, "X-Client-Version": "jobmanagerck/2.5.0"}
+
+
 def test_empty_batch_makes_no_request():
     session = FakeSession()
     result = CkopsClient(URL, KEY, session=session).send([])

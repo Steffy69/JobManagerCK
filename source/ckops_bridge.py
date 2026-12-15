@@ -337,8 +337,11 @@ def create_bridge(
         from ckops_stages import StageRecord
         from ckops_sync_worker import CkopsSyncWorker
 
+        from updater import CURRENT_VERSION
+
         client = CkopsClient(
-            settings.ckops_url, settings.ckops_api_key, session=session
+            settings.ckops_url, settings.ckops_api_key, session=session,
+            client_version=CURRENT_VERSION,
         )
         outbox = Outbox(
             path=outbox_path, parked_path=parked_path, corrupt_path=corrupt_path
