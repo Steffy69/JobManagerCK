@@ -23,7 +23,7 @@ from update_verify import MAX_META_BYTES, UpdateRefused, verify_manifest
 
 logger = logging.getLogger(__name__)
 
-CURRENT_VERSION = "2.4.2"
+CURRENT_VERSION = "2.5.0"
 GITHUB_API_URL = (
     "https://api.github.com/repos/Steffy69/JobManagerCK/releases/latest"
 )
